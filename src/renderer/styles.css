@@ -1,14 +1,15 @@
 :root {
-  --bg: #101218;
-  --panel: #171a22;
-  --panel-alt: #1e222d;
-  --border: #262b38;
-  --border-subtle: #1f2430;
-  --text: #f3f4f6;
-  --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
+  /* Swiss/Shield Precision Dark Design Tokens (ui-ux-pro-max) */
+  --bg: #0c111b;
+  --panel: #141b29;
+  --panel-alt: #1b2436;
+  --border: rgba(148, 163, 184, 0.16);
+  --border-subtle: rgba(148, 163, 184, 0.09);
+  --text: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #7c8ca3;
 
-  /* Refined Commercial Multi-Accent Palette */
+  /* Semantic Multi-Accent Palette (WCAG AA+ on dark surfaces) */
   --blue: #3b82f6;
   --blue-deep: #2563eb;
   --sky: #38bdf8;
@@ -20,8 +21,12 @@
   --amber: #d97706;
   --amber-bright: #f59e0b;
   --red: #dc2626;
-  --red-bright: #ef4444;
+  --red-bright: #f43f5e;
+  --focus-ring: #38bdf8;
   --radius: 12px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --t-fast: 140ms;
+  --t-med: 220ms;
 }
 
 * {
@@ -35,14 +40,29 @@ body {
   height: 604px;
   background: var(--bg);
   color: var(--text);
-  font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: 'Inter', 'Segoe UI Variable Display', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1.45;
   overflow: hidden;
   user-select: none;
   display: flex;
   flex-direction: column;
-  border: 1px solid #242936;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* WCAG 2.2 Accessible Keyboard Focus Rings */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+button {
+  font-family: inherit;
 }
 
 .mono {
@@ -61,7 +81,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #14171f;
+  background: #0f1522;
   border-bottom: 1px solid var(--border-subtle);
   -webkit-app-region: drag;
   flex-shrink: 0;
@@ -85,6 +105,23 @@ body {
   font-weight: 700;
   letter-spacing: 0.2px;
   color: #f9fafb;
+}
+
+.admin-pill {
+  -webkit-app-region: no-drag;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+  cursor: pointer;
+}
+
+.admin-pill:hover {
+  background: rgba(245, 158, 11, 0.35);
+  color: #fff;
 }
 
 .update-pill {
@@ -165,6 +202,33 @@ body {
   border: 1px solid #453318;
   font-size: 11.5px;
   color: #fbbf24;
+}
+
+.settings-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notice-bar.admin-notice {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #fde68a;
+}
+
+.notice-bar.admin-notice .notice-dot {
+  background: #f59e0b;
+}
+
+.notice-bar.admin-notice .notice-btn {
+  background: rgba(245, 158, 11, 0.25);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fef3c7;
+}
+
+.notice-bar.admin-notice .notice-btn:hover {
+  background: rgba(245, 158, 11, 0.4);
+  color: #fff;
 }
 
 .notice-bar.killswitch {
@@ -1561,13 +1625,134 @@ body.state-killswitch .power-bezel {
   bottom: 14px;
   left: 16px;
   right: 16px;
-  background: #1f2534;
-  color: #f9fafb;
-  border: 1px solid rgba(59, 130, 246, 0.5);
-  border-radius: 8px;
+  background: #172033;
+  color: #f8fafc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 9px;
   padding: 8px 12px;
   font-size: 12px;
+  font-weight: 500;
   text-align: center;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
   z-index: 60;
+}
+
+/* ==========================================================================
+   UI/UX Pro Max Precision Polish (Swiss/Shield Dark, Contrast, Motion, A11y)
+   ========================================================================== */
+
+/* Clickable Copy-IP Pill */
+.ip-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  margin-right: -6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+}
+
+.ip-copy-btn:hover {
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.25);
+}
+
+.ip-copy-btn:active {
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.ip-copy-btn .copy-icon {
+  width: 11px;
+  height: 11px;
+  color: var(--text-muted);
+  transition: color var(--t-fast) var(--ease-out);
+  flex-shrink: 0;
+}
+
+.ip-copy-btn:hover .copy-icon {
+  color: var(--sky);
+}
+
+/* Semantic <button> shield cells keep exact pill proportions + crisp tactile feedback */
+button.shield-cell {
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease-out),
+    border-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+
+button.shield-cell:active {
+  filter: brightness(1.12);
+}
+
+/* State-reactive subtle ambient glow on Hero Panel */
+.hero-panel {
+  position: relative;
+  overflow: hidden;
+  transition: background var(--t-med) var(--ease-out), border-color var(--t-med) var(--ease-out);
+}
+
+body.state-protected .hero-panel {
+  background: radial-gradient(circle at 50% 44%, rgba(34, 197, 94, 0.15) 0%, rgba(20, 27, 41, 0.96) 72%);
+}
+
+body.state-warning .hero-panel {
+  background: radial-gradient(circle at 50% 44%, rgba(245, 158, 11, 0.14) 0%, rgba(20, 27, 41, 0.96) 72%);
+}
+
+body.state-leak .hero-panel,
+body.state-killswitch .hero-panel {
+  background: radial-gradient(circle at 50% 44%, rgba(244, 63, 94, 0.18) 0%, rgba(20, 27, 41, 0.96) 72%);
+}
+
+body.state-off .hero-panel {
+  background: radial-gradient(circle at 50% 44%, rgba(56, 189, 248, 0.08) 0%, rgba(20, 27, 41, 0.96) 72%);
+}
+
+/* Subtle breathing aura on Power Switch when actively Protected */
+@keyframes shieldPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.34), 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(34, 197, 94, 0), 0 8px 28px rgba(34, 197, 94, 0.22);
+  }
+}
+
+body.state-protected .power-switch {
+  animation: shieldPulse 2.8s ease-in-out infinite;
+}
+
+.power-switch:active:not(:disabled) {
+  opacity: 0.9;
+}
+
+/* Sticky header clearance for keyboard focus (WCAG 2.2 Focus Not Obscured) */
+.settings-body {
+  scroll-padding-top: 56px;
+  scroll-padding-bottom: 24px;
+}
+
+/* Crisp elevated panel border polish */
+.panel {
+  border-color: var(--border);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+}
+
+/* Respect OS Reduced Motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

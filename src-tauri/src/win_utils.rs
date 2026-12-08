@@ -220,8 +220,13 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let work_dir = exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
     let verb: Vec<u16> = OsStr::new("runas").encode_wide().chain(Some(0)).collect();
     let file: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dir: Vec<u16> = work_dir.as_os_str().encode_wide().chain(Some(0)).collect();
 
     let res = unsafe {
         ShellExecuteW(
@@ -229,7 +234,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
             verb.as_ptr(),
             file.as_ptr(),
             std::ptr::null(),
-            std::ptr::null(),
+            dir.as_ptr(),
             SW_SHOWNORMAL,
         )
     };

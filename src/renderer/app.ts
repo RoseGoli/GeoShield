@@ -674,6 +674,12 @@
         : 'Timezone, WebRTC, DNS & Kill Switch armed';
     }
 
+    // Persistent Run-as-Admin controls — ALWAYS stay visible until the app is elevated as Admin
+    const needsAdmin = !state.isAdmin;
+    byId<HTMLDivElement>('adminStrip').classList.toggle('hidden', !needsAdmin);
+    byId<HTMLButtonElement>('headerAdminPill').classList.toggle('hidden', !needsAdmin);
+    byId<HTMLButtonElement>('btnSettingsRunAdmin').classList.toggle('hidden', !needsAdmin);
+
     // Notice / Kill Switch / Update Strip
     const alertStrip = byId<HTMLDivElement>('alertStrip');
     const alertText = byId<HTMLSpanElement>('alertText');
@@ -682,11 +688,6 @@
       alertStrip.className = 'notice-bar killswitch';
       alertText.textContent = state.killSwitchReason ?? 'VPN dropped — real IP leak blocked';
       alertAction.textContent = 'Unlock';
-      alertAction.classList.remove('hidden');
-    } else if (!state.isAdmin) {
-      alertStrip.className = 'notice-bar';
-      alertText.textContent = 'Administrator access required for OS shields';
-      alertAction.textContent = 'Run as Admin';
       alertAction.classList.remove('hidden');
     } else if (state.updateState.status === 'available') {
       alertStrip.className = 'notice-bar update-info';
@@ -818,14 +819,63 @@
     byId<HTMLButtonElement>('btnManageProfiles').addEventListener('click', () => setView('profiles'));
     byId<HTMLButtonElement>('btnProfilesBack').addEventListener('click', () => setView('home'));
 
-    byId<HTMLSpanElement>('headerUpdateDot').addEventListener('click', () => setView('settings'));
+    byId<HTMLButtonElement>('headerUpdateDot').addEventListener('click', () => setView('settings'));
 
+    // One-click Copy Public IP
+    byId<HTMLButtonElement>('btnCopyIp').addEventListener('click', async () => {
+      const ip = currentState?.geoIp?.ip;
+      if (!ip) return;
+      try {
+        await navigator.clipboard.writeText(ip);
+        showToast(`Copied ${ip} to clipboard`);
+      } catch {
+        showToast('Unable to copy IP');
+      }
+    });
+
+    // Active Shields Inspector — accessible via hover, click/tap, AND keyboard focus
+    let pinnedShieldKey: string | null = null;
     const cells = document.querySelectorAll<HTMLElement>('.shield-cell[data-shield]');
     for (const cell of cells) {
       const key = cell.dataset.shield ?? '';
       cell.addEventListener('mouseenter', () => showShieldPopover(key, cell));
-      cell.addEventListener('mouseleave', () => hideShieldPopover());
+      cell.addEventListener('mouseleave', () => {
+        if (pinnedShieldKey !== key) hideShieldPopover();
+      });
+      cell.addEventListener('focus', () => showShieldPopover(key, cell));
+      cell.addEventListener('blur', () => {
+        if (pinnedShieldKey === key) pinnedShieldKey = null;
+        hideShieldPopover();
+      });
+      cell.addEventListener('click', () => {
+        if (pinnedShieldKey === key) {
+          pinnedShieldKey = null;
+          hideShieldPopover();
+        } else {
+          pinnedShieldKey = key;
+          showShieldPopover(key, cell);
+        }
+      });
     }
+
+    // Keyboard Escape navigation — closes open editor, popover, or sub-views cleanly
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (pinnedShieldKey) {
+        pinnedShieldKey = null;
+        hideShieldPopover();
+        return;
+      }
+      const editor = byId<HTMLDivElement>('profileEditor');
+      if (!editor.classList.contains('hidden')) {
+        editor.classList.add('hidden');
+        return;
+      }
+      if (!byId<HTMLElement>('viewProfiles').classList.contains('hidden') ||
+          !byId<HTMLElement>('viewSettings').classList.contains('hidden')) {
+        setView('home');
+      }
+    });
 
     byId<HTMLButtonElement>('btnMasterPower').addEventListener('click', async () => {
       if (!currentState || currentState.isBusy) return;
@@ -833,15 +883,19 @@
       showToast(res.message);
     });
 
+    const triggerAdminElevation = async (): Promise<void> => {
+      const res = await window.geoShield.relaunchAdmin();
+      showToast(res.message);
+    };
+
+    byId<HTMLButtonElement>('btnRunAdminBanner').addEventListener('click', triggerAdminElevation);
+    byId<HTMLButtonElement>('headerAdminPill').addEventListener('click', triggerAdminElevation);
+    byId<HTMLButtonElement>('btnSettingsRunAdmin').addEventListener('click', triggerAdminElevation);
+
     byId<HTMLButtonElement>('btnAlertAction').addEventListener('click', async () => {
       if (currentState?.killSwitchEngaged) {
         const res = await window.geoShield.unlockKillSwitch();
         showToast(res.message);
-        return;
-      }
-      if (!currentState?.isAdmin) {
-        const res = await window.geoShield.relaunchAdmin();
-        if (!res.ok) showToast(res.message);
         return;
       }
       if (currentState?.updateState.status === 'available') {

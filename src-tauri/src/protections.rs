@@ -37,12 +37,7 @@ const PUBLIC_IPV4_RANGES: &str =
 // ============================================================================
 
 pub async fn get_current_windows_timezone() -> String {
-    let res = run_exe("tzutil.exe", &["/g"], 3000).await;
-    if res.ok && !res.stdout.is_empty() {
-        res.stdout
-    } else {
-        "Unknown".to_string()
-    }
+    crate::timezone::get_current_windows_timezone().await
 }
 
 pub fn get_current_geo_id() -> Option<i32> {
@@ -57,37 +52,39 @@ pub fn get_current_locale() -> Option<String> {
 
 pub async fn apply_timezone(
     target_win_tz: &str,
+    utc_offset_hint: Option<&str>,
     is_admin: bool,
     snapshot: &mut SystemStateSnapshot,
-) -> ActionResult {
+) -> (ActionResult, Option<String>) {
     let current = get_current_windows_timezone().await;
     if snapshot.original_windows_timezone.is_none() && current != "Unknown" {
         snapshot.original_windows_timezone = Some(current.clone());
     }
-    if current.eq_ignore_ascii_case(target_win_tz) {
-        return ActionResult::ok(format!("Timezone already {}.", target_win_tz));
+    let resolved_preferred =
+        crate::timezone::resolve_best_installed_timezone(target_win_tz, utc_offset_hint);
+    if current.eq_ignore_ascii_case(&resolved_preferred)
+        || current.eq_ignore_ascii_case(target_win_tz)
+    {
+        return (
+            ActionResult::ok(format!("Timezone already {}.", current)),
+            Some(current),
+        );
     }
     if !is_admin {
-        return ActionResult::needs_admin("Administrator privileges required to change Windows timezone.");
+        return (
+            ActionResult::needs_admin(
+                "Administrator privileges required to change Windows timezone.",
+            ),
+            None,
+        );
     }
-    if !target_win_tz
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || " .-+()/".contains(c))
-    {
-        return ActionResult::err(format!("Unsupported timezone ID: {}", target_win_tz));
-    }
-    let res = run_exe("tzutil.exe", &["/s", target_win_tz], 3000).await;
-    if res.ok {
-        ActionResult::ok(format!("Timezone changed: \"{}\" -> \"{}\".", current, target_win_tz))
-    } else {
-        let detail = if !res.stderr.is_empty() {
-            res.stderr
-        } else if !res.stdout.is_empty() {
-            res.stdout
-        } else {
-            "Unknown tzutil error".to_string()
-        };
-        ActionResult::err(format!("Failed to set timezone \"{}\": {}", target_win_tz, detail))
+
+    match crate::timezone::set_system_timezone_reliable(target_win_tz, utc_offset_hint).await {
+        Ok(applied) => (
+            ActionResult::ok(format!("Timezone changed: \"{}\" -> \"{}\".", current, applied)),
+            Some(applied),
+        ),
+        Err(err) => (ActionResult::err(err), None),
     }
 }
 
@@ -129,7 +126,7 @@ pub async fn restore_timezone_and_locale(snapshot: &SystemStateSnapshot, is_admi
         if let Some(ref orig_tz) = snapshot.original_windows_timezone {
             let current = get_current_windows_timezone().await;
             if !current.eq_ignore_ascii_case(orig_tz) {
-                let _ = run_exe("tzutil.exe", &["/s", orig_tz], 3000).await;
+                let _ = crate::timezone::set_system_timezone_reliable(orig_tz, None).await;
             }
         }
     }

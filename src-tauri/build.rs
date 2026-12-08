@@ -1,7 +1,9 @@
 fn main() {
     #[cfg(windows)]
     {
-        let manifest = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+        let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
+        if is_release {
+            let manifest = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
@@ -23,14 +25,13 @@ fn main() {
   </dependency>
 </assembly>"#;
 
-        let attrs = tauri_build::Attributes::new().windows_attributes(
-            tauri_build::WindowsAttributes::new().app_manifest(manifest),
-        );
-        tauri_build::try_build(attrs).expect("failed to run tauri-build");
+            let attrs = tauri_build::Attributes::new().windows_attributes(
+                tauri_build::WindowsAttributes::new().app_manifest(manifest),
+            );
+            tauri_build::try_build(attrs).expect("failed to run tauri-build");
+            return;
+        }
     }
 
-    #[cfg(not(windows))]
-    {
-        tauri_build::build();
-    }
+    tauri_build::build();
 }

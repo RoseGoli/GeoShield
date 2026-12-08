@@ -13,7 +13,8 @@
     <div class="brand" data-tauri-drag-region>
       <img src="logo.png" alt="GeoShield" class="brand-logo" width="22" height="22" data-tauri-drag-region />
       <span class="brand-name" data-tauri-drag-region>GeoShield</span>
-      <span id="headerUpdateDot" class="update-pill hidden" title="New update available — click to install">Update</span>
+      <button type="button" id="headerAdminPill" class="admin-pill hidden" title="Click to relaunch GeoShield as Administrator">Run as Admin</button>
+      <button type="button" id="headerUpdateDot" class="update-pill hidden" title="New update available — click to install">Update</button>
     </div>
 
     <div class="titlebar-actions">
@@ -47,6 +48,15 @@
 
   <!-- PRIMARY HOME VIEW -->
   <main id="viewHome" class="view view-home">
+    <!-- Persistent Administrator Elevation Banner (stays visible until running as Admin) -->
+    <div id="adminStrip" class="notice-bar admin-notice hidden">
+      <div class="notice-left">
+        <span class="notice-dot"></span>
+        <span>Admin rights needed for Timezone &amp; Firewall shields</span>
+      </div>
+      <button id="btnRunAdminBanner" class="notice-btn">Run as Admin</button>
+    </div>
+
     <!-- Notice / Kill Switch / Update Bar -->
     <div id="alertStrip" class="notice-bar hidden">
       <div class="notice-left">
@@ -77,8 +87,8 @@
       </svg>
 
       <div class="hero-content">
-        <div class="status-pill" id="statusPill">
-          <span class="status-dot"></span>
+        <div class="status-pill" id="statusPill" role="status" aria-live="polite" aria-atomic="true">
+          <span class="status-dot" aria-hidden="true"></span>
           <span id="statusHeading">Checking</span>
         </div>
 
@@ -113,7 +123,13 @@
       <div class="specs-list">
         <div class="spec-row">
           <span class="spec-label">Public IP</span>
-          <span id="valPublicIp" class="spec-value mono">—</span>
+          <button type="button" id="btnCopyIp" class="ip-copy-btn" title="Click to copy Public IP" aria-label="Copy Public IP">
+            <span id="valPublicIp" class="spec-value mono">—</span>
+            <svg class="copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+          </button>
         </div>
         <div class="spec-row">
           <span class="spec-label">VPN Adapter</span>
@@ -157,26 +173,26 @@
         </div>
 
         <div class="shield-strip">
-          <div id="pillWebRtc" class="shield-cell shield-webrtc" data-shield="webrtc">
-            <span class="dot"></span>
+          <button type="button" id="pillWebRtc" class="shield-cell shield-webrtc" data-shield="webrtc" aria-describedby="shieldPopover">
+            <span class="dot" aria-hidden="true"></span>
             <span>WebRTC</span>
-          </div>
-          <div id="pillDns" class="shield-cell shield-dns" data-shield="dns">
-            <span class="dot"></span>
+          </button>
+          <button type="button" id="pillDns" class="shield-cell shield-dns" data-shield="dns" aria-describedby="shieldPopover">
+            <span class="dot" aria-hidden="true"></span>
             <span>DNS</span>
-          </div>
-          <div id="pillIpv6" class="shield-cell shield-ipv6" data-shield="ipv6">
-            <span class="dot"></span>
+          </button>
+          <button type="button" id="pillIpv6" class="shield-cell shield-ipv6" data-shield="ipv6" aria-describedby="shieldPopover">
+            <span class="dot" aria-hidden="true"></span>
             <span>IPv6</span>
-          </div>
-          <div id="pillTz" class="shield-cell shield-zone" data-shield="timezone">
-            <span class="dot"></span>
+          </button>
+          <button type="button" id="pillTz" class="shield-cell shield-zone" data-shield="timezone" aria-describedby="shieldPopover">
+            <span class="dot" aria-hidden="true"></span>
             <span>Zone</span>
-          </div>
-          <div id="pillKillSwitch" class="shield-cell shield-kill" data-shield="killswitch">
-            <span class="dot"></span>
+          </button>
+          <button type="button" id="pillKillSwitch" class="shield-cell shield-kill" data-shield="killswitch" aria-describedby="shieldPopover">
+            <span class="dot" aria-hidden="true"></span>
             <span>Kill</span>
-          </div>
+          </button>
         </div>
       </div>
     </section>
@@ -275,7 +291,10 @@
         </svg>
         <span>Settings</span>
       </button>
-      <span id="settingsPrivBadge" class="priv-tag">Admin</span>
+      <div class="settings-header-right">
+        <button id="btnSettingsRunAdmin" class="notice-btn hidden">Run as Admin</button>
+        <span id="settingsPrivBadge" class="priv-tag">Admin</span>
+      </div>
     </div>
 
     <div class="settings-body">
@@ -285,7 +304,7 @@
         <div class="panel settings-card update-card">
           <div class="update-top">
             <div class="setting-copy">
-              <span class="setting-name">GeoShield <span id="valAppVersion" class="ver-badge">v1.1.0</span></span>
+              <span class="setting-name">GeoShield <span id="valAppVersion" class="ver-badge">v2.1.0</span></span>
               <span id="valUpdateMsg" class="setting-desc">Checking GitHub Releases...</span>
             </div>
           </div>
@@ -479,7 +498,7 @@
     </div>
   </aside>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script defer src="tauri-bridge.js"></script>
   <script defer src="app.js"></script>

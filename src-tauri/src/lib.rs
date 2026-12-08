@@ -6,6 +6,7 @@ mod presets;
 mod protections;
 mod recovery;
 mod stun;
+mod timezone;
 mod updater;
 mod vpn_detector;
 mod win_utils;

@@ -123,10 +123,10 @@ impl RecoveryScriptService {
             if let Some(ref loc) = snap.original_locale {
                 set_registry_sz("HKCU\\Control Panel\\International", "LocaleName", loc);
             }
-            // 2. Timezone restore
+            // 2. Timezone restore (native Win32 first, < 1 ms)
             if is_admin {
                 if let Some(ref tz) = snap.original_windows_timezone {
-                    run_exe_sync("tzutil.exe", &["/s", tz]);
+                    crate::timezone::restore_system_timezone_sync(tz);
                 }
                 // 3. Remove created firewall rules
                 for rule in &snap.created_firewall_rules {

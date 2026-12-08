@@ -272,11 +272,17 @@ impl Coordinator {
         if settings.auto_mode {
             let geo = geo_ip?;
             let meta = get_country_metadata(&geo.country_code);
-            let win_tz = geo
+            let raw_win_tz = geo
                 .windows_timezone
                 .clone()
                 .or_else(|| iana_to_windows_timezone(&geo.iana_timezone).map(|s| s.to_string()))
-                .unwrap_or_else(|| "UTC".to_string());
+                .unwrap_or_default();
+            let offset_hint = if geo.utc_offset.trim().is_empty() {
+                None
+            } else {
+                Some(geo.utc_offset.as_str())
+            };
+            let win_tz = crate::timezone::resolve_best_installed_timezone(&raw_win_tz, offset_hint);
             Some(ActiveLocationTarget {
                 source: "vpn-auto".to_string(),
                 country: geo.country.clone(),
@@ -292,9 +298,8 @@ impl Coordinator {
         } else {
             let m = &settings.manual_override;
             let meta = get_country_metadata(&m.country_code);
-            let win_tz = iana_to_windows_timezone(&m.iana_timezone)
-                .unwrap_or("UTC")
-                .to_string();
+            let raw_win_tz = iana_to_windows_timezone(&m.iana_timezone).unwrap_or("UTC");
+            let win_tz = crate::timezone::resolve_best_installed_timezone(raw_win_tz, None);
             let source = if m.preset_id.is_some() {
                 "manual-preset"
             } else {
@@ -595,10 +600,23 @@ impl Coordinator {
         let mut webrtc_snap = snap.clone();
         let mut dns_snap = snap.clone();
 
+        let utc_offset_hint = geo_ip
+            .as_ref()
+            .map(|g| g.utc_offset.clone())
+            .filter(|s| !s.trim().is_empty());
+
         let tz_fut = async {
             if settings.timezone_spoofing_enabled {
                 if let Some(ref t) = target {
-                    return Some(protections::apply_timezone(&t.windows_timezone, is_admin, &mut tz_snap).await);
+                    return Some(
+                        protections::apply_timezone(
+                            &t.windows_timezone,
+                            utc_offset_hint.as_deref(),
+                            is_admin,
+                            &mut tz_snap,
+                        )
+                        .await,
+                    );
                 }
             }
             None
@@ -673,7 +691,11 @@ impl Coordinator {
         }
 
         let mut tz_error: Option<String> = None;
-        if let Some(ref r) = tz_res {
+        let mut applied_win_tz: Option<String> = None;
+        if let Some((ref r, ref applied)) = tz_res {
+            if let Some(a) = applied {
+                applied_win_tz = Some(a.clone());
+            }
             if r.requires_admin == Some(true) {
                 needs_admin = true;
             } else if !r.ok {
@@ -699,6 +721,9 @@ impl Coordinator {
         {
             let mut st = self.state.lock().await;
             st.snapshot = Some(snap);
+            if let (Some(ref applied), Some(ref mut active)) = (&applied_win_tz, &mut st.active_target) {
+                active.windows_timezone = applied.clone();
+            }
         }
 
         self.sync_bridge_payload().await;
