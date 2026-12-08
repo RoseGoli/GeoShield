@@ -153,12 +153,16 @@ async fn relaunch_admin(
         return Ok(ActionResult::ok("Already running as Administrator."));
     }
     coord.restore_sync_for_shutdown();
+    win_utils::release_single_instance_mutex();
     match win_utils::relaunch_as_admin() {
         Ok(_) => {
             app.exit(0);
             Ok(ActionResult::ok("Relaunching as Administrator..."))
         }
-        Err(e) => Ok(ActionResult::err(e)),
+        Err(e) => {
+            let _ = win_utils::acquire_single_instance_mutex();
+            Ok(ActionResult::err(e))
+        }
     }
 }
 

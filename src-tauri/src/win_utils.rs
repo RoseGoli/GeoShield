@@ -1,6 +1,10 @@
 use crate::models::RegistryBackupEntry;
 use std::path::Path;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
+
+#[cfg(windows)]
+static SINGLE_INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -266,7 +270,7 @@ pub fn escape_ps_single_quoted(val: &str) -> String {
 pub fn acquire_single_instance_mutex() -> bool {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     let name: Vec<u16> = OsStr::new("Local\\GeoShield_Tauri_SingleInstance_v2")
@@ -280,10 +284,22 @@ pub fn acquire_single_instance_mutex() -> bool {
             return true;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
             return false;
         }
-        // Keep handle alive for process lifetime
+        SINGLE_INSTANCE_MUTEX.store(handle as isize, Ordering::SeqCst);
         true
+    }
+}
+
+#[cfg(windows)]
+pub fn release_single_instance_mutex() {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    let h = SINGLE_INSTANCE_MUTEX.swap(0, Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            CloseHandle(h as HANDLE);
+        }
     }
 }
 
@@ -291,3 +307,6 @@ pub fn acquire_single_instance_mutex() -> bool {
 pub fn acquire_single_instance_mutex() -> bool {
     true
 }
+
+#[cfg(not(windows))]
+pub fn release_single_instance_mutex() {}

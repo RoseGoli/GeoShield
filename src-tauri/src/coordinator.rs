@@ -672,10 +672,23 @@ impl Coordinator {
             snap.add_firewall_rule_name(r);
         }
 
-        for res_opt in [tz_res, webrtc_res, dns_res] {
+        let mut tz_error: Option<String> = None;
+        if let Some(ref r) = tz_res {
+            if r.requires_admin == Some(true) {
+                needs_admin = true;
+            } else if !r.ok {
+                tz_error = Some(r.message.clone());
+                self.add_log(LogSeverity::Error, "Timezone", r.message.clone()).await;
+            } else {
+                self.add_log(LogSeverity::Success, "Timezone", r.message.clone()).await;
+            }
+        }
+        for (cat, res_opt) in [("WebRTC", webrtc_res), ("DNS/IP", dns_res)] {
             if let Some(r) = res_opt {
                 if r.requires_admin == Some(true) {
                     needs_admin = true;
+                } else if !r.ok {
+                    self.add_log(LogSeverity::Error, cat, r.message.clone()).await;
                 }
             }
         }
@@ -689,6 +702,7 @@ impl Coordinator {
         }
 
         self.sync_bridge_payload().await;
+        self.refresh_fast_leak_vectors().await;
         self.emit_state().await;
 
         if needs_admin {
@@ -699,6 +713,8 @@ impl Coordinator {
             )
             .await;
             ActionResult::needs_admin("Partial protection active — Run as Admin for Firewall & Timezone.")
+        } else if let Some(err_msg) = tz_error {
+            ActionResult::err(err_msg)
         } else {
             let loc_label = target
                 .as_ref()
@@ -795,6 +811,7 @@ impl Coordinator {
         }
 
         self.sync_bridge_payload().await;
+        self.refresh_fast_leak_vectors().await;
         self.emit_state().await;
         ActionResult::ok("System defaults restored.")
     }
@@ -822,6 +839,34 @@ impl Coordinator {
         }
     }
 
+    /// Fast local leak-vector refresh (~20 ms, no STUN network wait) so the Zone, DNS,
+    /// WebRTC policy, IPv6, and VPN shields update immediately after any toggle or profile switch.
+    pub async fn refresh_fast_leak_vectors(&self) {
+        let (geo_ip, vpn_status, active_target, settings, prev_stun) = {
+            let st = self.state.lock().await;
+            (
+                st.geo_ip.clone(),
+                st.vpn_status.clone(),
+                st.active_target.clone(),
+                st.settings.clone(),
+                st.leak_report.stun_result.clone(),
+            )
+        };
+
+        let sys_tz = protections::get_current_windows_timezone().await;
+        let report = Self::build_leak_report(
+            geo_ip.as_ref(),
+            &vpn_status,
+            active_target.as_ref(),
+            &settings,
+            prev_stun,
+            sys_tz,
+        );
+
+        let mut st = self.state.lock().await;
+        st.leak_report = report;
+    }
+
     pub async fn run_leak_test(&self) -> ActionResult {
         let (geo_ip, vpn_status, active_target, settings) = {
             let st = self.state.lock().await;
@@ -837,6 +882,31 @@ impl Coordinator {
             probe_stun_servers(2600),
             protections::get_current_windows_timezone()
         );
+        let report = Self::build_leak_report(
+            geo_ip.as_ref(),
+            &vpn_status,
+            active_target.as_ref(),
+            &settings,
+            Some(stun_res),
+            sys_tz,
+        );
+
+        {
+            let mut st = self.state.lock().await;
+            st.leak_report = report;
+        }
+        self.emit_state().await;
+        ActionResult::ok("Leak audit complete.")
+    }
+
+    fn build_leak_report(
+        geo_ip: Option<&GeoLocationInfo>,
+        vpn_status: &VpnStatus,
+        active_target: Option<&ActiveLocationTarget>,
+        settings: &AppSettings,
+        stun_opt: Option<crate::models::StunProbeResult>,
+        sys_tz: String,
+    ) -> LeakReport {
         let webrtc_policy = protections::is_webrtc_policy_active();
         let smhnr_disabled = protections::is_smart_multihomed_disabled();
 
@@ -873,8 +943,8 @@ impl Coordinator {
         };
 
         // 2. WebRTC / STUN
-        let webrtc = if !stun_res.success {
-            LeakVectorStatus {
+        let webrtc = match &stun_opt {
+            Some(stun_res) if !stun_res.success => LeakVectorStatus {
                 status: ProtectionLevel::Protected,
                 title: "WebRTC / STUN".into(),
                 summary: "STUN UDP blocked".into(),
@@ -887,39 +957,65 @@ impl Coordinator {
                         ""
                     }
                 ),
+            },
+            Some(stun_res) => {
+                if let (Some(g), Some(ref rip)) = (geo_ip, &stun_res.reflexive_ip) {
+                    if rip != &g.ip {
+                        LeakVectorStatus {
+                            status: ProtectionLevel::Leak,
+                            title: "WebRTC / STUN".into(),
+                            summary: format!("LEAK: {}", rip),
+                            details: format!(
+                                "STUN reflexive IP ({}) differs from HTTP public IP ({})!",
+                                rip, g.ip
+                            ),
+                        }
+                    } else if webrtc_policy || settings.webrtc_protection_enabled {
+                        LeakVectorStatus {
+                            status: ProtectionLevel::Protected,
+                            title: "WebRTC / STUN".into(),
+                            summary: format!("Protected ({})", rip),
+                            details: format!(
+                                "STUN IP matches public IP ({}) and WebRTC policies are active.",
+                                rip
+                            ),
+                        }
+                    } else {
+                        LeakVectorStatus {
+                            status: ProtectionLevel::Warning,
+                            title: "WebRTC / STUN".into(),
+                            summary: "Unprotected".into(),
+                            details: format!(
+                                "STUN matches {}, but WebRTC policies & STUN firewall are OFF.",
+                                rip
+                            ),
+                        }
+                    }
+                } else {
+                    LeakVectorStatus {
+                        status: ProtectionLevel::Protected,
+                        title: "WebRTC / STUN".into(),
+                        summary: "Protected".into(),
+                        details: "STUN probe completed cleanly.".into(),
+                    }
+                }
             }
-        } else if let (Some(ref g), Some(ref rip)) = (&geo_ip, &stun_res.reflexive_ip) {
-            if rip != &g.ip {
-                LeakVectorStatus {
-                    status: ProtectionLevel::Leak,
-                    title: "WebRTC / STUN".into(),
-                    summary: format!("LEAK: {}", rip),
-                    details: format!(
-                        "STUN reflexive IP ({}) differs from HTTP public IP ({})!",
-                        rip, g.ip
-                    ),
+            None => {
+                if webrtc_policy && settings.webrtc_protection_enabled {
+                    LeakVectorStatus {
+                        status: ProtectionLevel::Protected,
+                        title: "WebRTC / STUN".into(),
+                        summary: "Policies active".into(),
+                        details: "Browser WebRTC policies & STUN firewall rules are active.".into(),
+                    }
+                } else {
+                    LeakVectorStatus {
+                        status: ProtectionLevel::Unknown,
+                        title: "WebRTC / STUN".into(),
+                        summary: "Checking...".into(),
+                        details: "Waiting for STUN probe result.".into(),
+                    }
                 }
-            } else if webrtc_policy || settings.webrtc_protection_enabled {
-                LeakVectorStatus {
-                    status: ProtectionLevel::Protected,
-                    title: "WebRTC / STUN".into(),
-                    summary: format!("Protected ({})", rip),
-                    details: format!("STUN IP matches public IP ({}) and WebRTC policies are active.", rip),
-                }
-            } else {
-                LeakVectorStatus {
-                    status: ProtectionLevel::Warning,
-                    title: "WebRTC / STUN".into(),
-                    summary: "Unprotected".into(),
-                    details: format!("STUN matches {}, but WebRTC policies & STUN firewall are OFF.", rip),
-                }
-            }
-        } else {
-            LeakVectorStatus {
-                status: ProtectionLevel::Protected,
-                title: "WebRTC / STUN".into(),
-                summary: "Protected".into(),
-                details: "STUN probe completed cleanly.".into(),
             }
         };
 
@@ -974,7 +1070,7 @@ impl Coordinator {
         };
 
         // 4. IPv6
-        let ipv6 = if let Some(ref v6) = geo_ip.as_ref().and_then(|g| g.ipv6.clone()) {
+        let ipv6 = if let Some(ref v6) = geo_ip.and_then(|g| g.ipv6.clone()) {
             if vpn_status.connected && vpn_status.vpn_ipv6.is_none() {
                 LeakVectorStatus {
                     status: ProtectionLevel::Leak,
@@ -1009,9 +1105,8 @@ impl Coordinator {
 
         // 5. Timezone
         let target_tz = active_target
-            .as_ref()
             .map(|t| t.windows_timezone.clone())
-            .or_else(|| geo_ip.as_ref().and_then(|g| g.windows_timezone.clone()));
+            .or_else(|| geo_ip.and_then(|g| g.windows_timezone.clone()));
         let timezone = match &target_tz {
             None => LeakVectorStatus {
                 status: ProtectionLevel::Unknown,
@@ -1042,25 +1137,18 @@ impl Coordinator {
             ProtectionLevel::Protected
         };
 
-        let report = LeakReport {
+        LeakReport {
             overall,
             vpn,
             webrtc,
             dns,
             ipv6,
             timezone,
-            stun_result: Some(stun_res),
+            stun_result: stun_opt,
             system_timezone: sys_tz,
             target_timezone: target_tz,
             checked_at: chrono::Utc::now().to_rfc3339(),
-        };
-
-        {
-            let mut st = self.state.lock().await;
-            st.leak_report = report;
         }
-        self.emit_state().await;
-        ActionResult::ok("Leak audit complete.")
     }
 
     pub async fn update_settings(&self, partial: serde_json::Value) -> ActionResult {
@@ -1322,8 +1410,9 @@ impl Coordinator {
         }
         self.emit_state().await;
 
-        // Restore OS defaults cleanly before swapping & restarting
+        // Restore OS defaults cleanly and release mutex before swapping & restarting
         let _ = self.restore_all_original_settings().await;
+        crate::win_utils::release_single_instance_mutex();
 
         if let Err(e) = updater::launch_inplace_swap_and_relaunch(&staged_path) {
             {

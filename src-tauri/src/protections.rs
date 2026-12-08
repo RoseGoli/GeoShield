@@ -78,9 +78,16 @@ pub async fn apply_timezone(
     }
     let res = run_exe("tzutil.exe", &["/s", target_win_tz], 3000).await;
     if res.ok {
-        ActionResult::ok(format!("Timezone changed to {}.", target_win_tz))
+        ActionResult::ok(format!("Timezone changed: \"{}\" -> \"{}\".", current, target_win_tz))
     } else {
-        ActionResult::err(format!("tzutil failed: {}", res.stderr))
+        let detail = if !res.stderr.is_empty() {
+            res.stderr
+        } else if !res.stdout.is_empty() {
+            res.stdout
+        } else {
+            "Unknown tzutil error".to_string()
+        };
+        ActionResult::err(format!("Failed to set timezone \"{}\": {}", target_win_tz, detail))
     }
 }
 
