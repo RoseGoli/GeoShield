@@ -19,6 +19,7 @@ const IPC_CHANNELS = {
   RUN_PROFILE: 'geoshield:run-profile',
   SAVE_PROFILE: 'geoshield:save-profile',
   DELETE_PROFILE: 'geoshield:delete-profile',
+  REORDER_PROFILES: 'geoshield:reorder-profiles',
   UNLOCK_KILL_SWITCH: 'geoshield:unlock-kill-switch',
   CHECK_UPDATES: 'geoshield:check-updates',
   INSTALL_UPDATE: 'geoshield:install-update',
@@ -43,6 +44,7 @@ export interface GeoShieldApi {
   runProfile: (profileId: string) => Promise<ActionResult>;
   saveProfile: (profile: ProtectionProfile) => Promise<ActionResult>;
   deleteProfile: (profileId: string) => Promise<ActionResult>;
+  reorderProfiles: (orderedIds: string[]) => Promise<ActionResult>;
   unlockKillSwitch: () => Promise<ActionResult>;
   checkUpdates: () => Promise<ActionResult>;
   installUpdate: () => Promise<ActionResult>;
@@ -69,6 +71,7 @@ const api: GeoShieldApi = {
   runProfile: (profileId) => ipcRenderer.invoke(IPC_CHANNELS.RUN_PROFILE, profileId),
   saveProfile: (profile) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_PROFILE, profile),
   deleteProfile: (profileId) => ipcRenderer.invoke(IPC_CHANNELS.DELETE_PROFILE, profileId),
+  reorderProfiles: (orderedIds) => ipcRenderer.invoke(IPC_CHANNELS.REORDER_PROFILES, orderedIds),
   unlockKillSwitch: () => ipcRenderer.invoke(IPC_CHANNELS.UNLOCK_KILL_SWITCH),
   checkUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.CHECK_UPDATES),
   installUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.INSTALL_UPDATE),

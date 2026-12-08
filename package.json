@@ -1,6 +1,6 @@
 {
   "name": "geoshield",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "System-level Windows privacy, geo-spoofing, and leak protection desktop application",
   "main": "dist/main/index.js",
   "scripts": {

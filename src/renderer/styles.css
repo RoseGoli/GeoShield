@@ -575,27 +575,33 @@ body.state-killswitch .power-bezel {
 .tz-indicator.ok { background: #2dd4bf; }
 .tz-indicator.warn { background: var(--red-bright); }
 
-/* REDESIGNED Home Quick Profiles Grid (No text clipping!) */
+/* Fixed-Height Single-Row Quick Profiles Grid (Last 2 only — never overflows!) */
 .profiles-strip-wrap {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .quick-profiles-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
-  max-height: 82px;
-  overflow-y: auto;
+  height: 46px;
+  overflow: hidden;
+}
+
+.quick-profiles-grid.single {
+  grid-template-columns: 1fr;
 }
 
 .qp-card {
+  height: 46px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 7px;
-  padding: 8px 10px;
+  padding: 0 10px;
   border-radius: 10px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -603,7 +609,7 @@ body.state-killswitch .power-bezel {
   color: #e5e7eb;
   cursor: pointer;
   text-align: left;
-  transition: background 0.14s, border-color 0.14s, transform 0.12s;
+  transition: background 0.14s, border-color 0.14s;
 }
 
 .qp-card.theme-stealth { border-left-color: var(--violet); }
@@ -948,7 +954,13 @@ body.state-killswitch .power-bezel {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #2c3142; border-radius: 99px; }
 
-/* REDESIGNED Profiles Manager Cards */
+/* REDESIGNED Profiles Manager Cards + Drag/Reorder */
+.reorder-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
 .profiles-list {
   display: flex;
   flex-direction: column;
@@ -960,11 +972,64 @@ body.state-killswitch .power-bezel {
   border: 1px solid var(--border);
   border-left: 3px solid var(--blue);
   border-radius: 11px;
-  padding: 11px 12px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  transition: border-color 0.15s, background 0.15s;
+  gap: 8px;
+  transition: border-color 0.15s, background 0.15s, opacity 0.15s, transform 0.15s;
+}
+
+.profile-card.dragging {
+  opacity: 0.45;
+  transform: scale(0.985);
+}
+
+.profile-card.drag-over {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.45);
+}
+
+.drag-grip {
+  color: var(--text-muted);
+  cursor: grab;
+  display: grid;
+  place-items: center;
+  padding: 2px 1px;
+  flex-shrink: 0;
+}
+
+.drag-grip:active {
+  cursor: grabbing;
+}
+
+.drag-grip svg {
+  width: 12px;
+  height: 14px;
+}
+
+.home-chip {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
+.profile-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.reorder-arrows {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .profile-card.theme-stealth { border-left-color: var(--violet); }

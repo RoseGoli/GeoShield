@@ -109,6 +109,9 @@
   const ICON_SLIDERS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18"/></svg>`;
   const ICON_EDIT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
   const ICON_TRASH = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>`;
+  const ICON_GRIP = `<svg viewBox="0 0 12 16" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="8" r="1.2"/><circle cx="8.5" cy="8" r="1.2"/><circle cx="3.5" cy="13" r="1.2"/><circle cx="8.5" cy="13" r="1.2"/></svg>`;
+  const ICON_UP = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`;
+  const ICON_DOWN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
   function profileTheme(p: ProtectionProfile): 'stealth' | 'manual' | 'auto' {
     if (p.mode === 'manual') return 'manual';
@@ -232,7 +235,15 @@
     const grid = byId<HTMLDivElement>('quickProfilesRow');
     grid.innerHTML = '';
 
-    for (const prof of state.settings.profiles) {
+    // Always show only the last 2 profiles on the main screen so layout stays rock-solid
+    const all = state.settings.profiles;
+    const visible = all.slice(-2);
+    grid.classList.toggle('single', visible.length === 1);
+
+    const manageBtn = byId<HTMLButtonElement>('btnManageProfiles');
+    manageBtn.textContent = all.length > 2 ? `All (${all.length})` : 'Manage';
+
+    for (const prof of visible) {
       const theme = profileTheme(prof);
       const isActive = state.settings.protectionEnabled && state.settings.activeProfileId === prof.id;
 
@@ -371,22 +382,87 @@
     };
   }
 
+  let draggingProfileId: string | null = null;
+
+  async function moveProfileByDelta(profileId: string, delta: -1 | 1): Promise<void> {
+    if (!currentState) return;
+    const ids = currentState.settings.profiles.map((p) => p.id);
+    const idx = ids.indexOf(profileId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ids.length) return;
+    const [moved] = ids.splice(idx, 1);
+    ids.splice(targetIdx, 0, moved);
+    await window.geoShield.reorderProfiles(ids);
+  }
+
+  async function reorderByDrop(draggedId: string, targetId: string): Promise<void> {
+    if (!currentState || draggedId === targetId) return;
+    const ids = currentState.settings.profiles.map((p) => p.id);
+    const fromIdx = ids.indexOf(draggedId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    await window.geoShield.reorderProfiles(ids);
+  }
+
   function renderProfilesManager(state: DashboardState): void {
     const list = byId<HTMLDivElement>('profilesList');
     list.innerHTML = '';
 
-    for (const prof of state.settings.profiles) {
+    const total = state.settings.profiles.length;
+    const homeStartIdx = Math.max(0, total - 2);
+
+    state.settings.profiles.forEach((prof, index) => {
       const theme = profileTheme(prof);
       const isActive = state.settings.protectionEnabled && state.settings.activeProfileId === prof.id;
+      const shownOnHome = index >= homeStartIdx;
 
       const card = document.createElement('div');
       card.className = `profile-card theme-${theme}${isActive ? ' active' : ''}`;
+      card.draggable = true;
+      card.dataset.profileId = prof.id;
+
+      card.addEventListener('dragstart', (e) => {
+        draggingProfileId = prof.id;
+        card.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', prof.id);
+        }
+      });
+      card.addEventListener('dragend', () => {
+        draggingProfileId = null;
+        card.classList.remove('dragging');
+        for (const el of list.querySelectorAll('.drag-over')) el.classList.remove('drag-over');
+      });
+      card.addEventListener('dragover', (e) => {
+        if (!draggingProfileId || draggingProfileId === prof.id) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        card.classList.add('drag-over');
+      });
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('drag-over');
+      });
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        card.classList.remove('drag-over');
+        if (draggingProfileId && draggingProfileId !== prof.id) {
+          void reorderByDrop(draggingProfileId, prof.id);
+        }
+      });
 
       const top = document.createElement('div');
       top.className = 'profile-card-top';
 
       const left = document.createElement('div');
       left.className = 'profile-card-left';
+
+      const grip = document.createElement('span');
+      grip.className = 'drag-grip';
+      grip.title = 'Drag to reorder';
+      grip.innerHTML = ICON_GRIP;
 
       const avatar = document.createElement('div');
       if (theme === 'manual') {
@@ -409,6 +485,12 @@
         chip.textContent = 'Active';
         title.appendChild(chip);
       }
+      if (shownOnHome && total > 2) {
+        const homeChip = document.createElement('span');
+        homeChip.className = 'home-chip';
+        homeChip.textContent = 'Home';
+        title.appendChild(homeChip);
+      }
 
       const sub = document.createElement('div');
       sub.className = 'profile-card-sub';
@@ -417,7 +499,7 @@
           ? 'Automatic VPN IP sync'
           : `${prof.location.city}, ${prof.location.countryCode} · ${prof.location.ianaTimezone}`;
       copy.append(title, sub);
-      left.append(avatar, copy);
+      left.append(grip, avatar, copy);
 
       const controls = document.createElement('div');
       controls.className = 'profile-card-controls';
@@ -444,7 +526,7 @@
       delBtn.className = 'mini-icon-btn danger';
       delBtn.title = 'Delete profile';
       delBtn.innerHTML = ICON_TRASH;
-      delBtn.disabled = state.settings.profiles.length <= 1;
+      delBtn.disabled = total <= 1;
       delBtn.addEventListener('click', async () => {
         const res = await window.geoShield.deleteProfile(prof.id);
         showToast(res.message);
@@ -452,6 +534,9 @@
 
       controls.append(editBtn, delBtn);
       top.append(left, controls);
+
+      const footer = document.createElement('div');
+      footer.className = 'profile-footer-row';
 
       const tags = document.createElement('div');
       tags.className = 'profile-tags';
@@ -469,9 +554,28 @@
         tags.appendChild(s);
       }
 
-      card.append(top, tags);
+      const arrows = document.createElement('div');
+      arrows.className = 'reorder-arrows';
+      const upBtn = document.createElement('button');
+      upBtn.className = 'mini-icon-btn';
+      upBtn.title = 'Move up';
+      upBtn.innerHTML = ICON_UP;
+      upBtn.disabled = index === 0;
+      upBtn.addEventListener('click', () => void moveProfileByDelta(prof.id, -1));
+
+      const downBtn = document.createElement('button');
+      downBtn.className = 'mini-icon-btn';
+      downBtn.title = 'Move down';
+      downBtn.innerHTML = ICON_DOWN;
+      downBtn.disabled = index === total - 1;
+      downBtn.addEventListener('click', () => void moveProfileByDelta(prof.id, 1));
+
+      arrows.append(upBtn, downBtn);
+      footer.append(tags, arrows);
+
+      card.append(top, footer);
       list.appendChild(card);
-    }
+    });
   }
 
   function createLogLine(entry: LogEntry): HTMLDivElement {

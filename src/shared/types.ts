@@ -249,6 +249,7 @@ export const IPC_CHANNELS = {
   RUN_PROFILE: 'geoshield:run-profile',
   SAVE_PROFILE: 'geoshield:save-profile',
   DELETE_PROFILE: 'geoshield:delete-profile',
+  REORDER_PROFILES: 'geoshield:reorder-profiles',
   UNLOCK_KILL_SWITCH: 'geoshield:unlock-kill-switch',
   CHECK_UPDATES: 'geoshield:check-updates',
   INSTALL_UPDATE: 'geoshield:install-update',

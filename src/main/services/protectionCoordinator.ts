@@ -622,6 +622,31 @@ export class ProtectionCoordinator {
     return { ok: true, message: `Deleted "${existing.name}".` };
   }
 
+  public async reorderProfiles(orderedIds: string[]): Promise<ActionResult> {
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      return { ok: false, message: 'Invalid profile order.' };
+    }
+    const byId = new Map(this.settings.profiles.map((p) => [p.id, p]));
+    const reordered: ProtectionProfile[] = [];
+    for (const id of orderedIds) {
+      const found = byId.get(id);
+      if (found) {
+        reordered.push(found);
+        byId.delete(id);
+      }
+    }
+    // Preserve any profiles not present in orderedIds
+    for (const remaining of byId.values()) {
+      reordered.push(remaining);
+    }
+
+    this.settings.profiles = reordered;
+    await this.store.saveSettings(this.settings);
+    this.logger.info('Profile', 'Updated profile display order.');
+    this.emitState();
+    return { ok: true, message: 'Profile order updated.' };
+  }
+
   public async updateSettings(partial: Partial<AppSettings>): Promise<ActionResult> {
     this.isBusy = true;
     this.emitState();

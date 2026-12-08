@@ -149,6 +149,11 @@ function wireIpcHandlers(): void {
     return coordinator.deleteProfile(profileId);
   });
 
+  ipcMain.handle(IPC_CHANNELS.REORDER_PROFILES, async (_e, orderedIds: string[]) => {
+    if (!coordinator) return { ok: false, message: 'Not initialized' };
+    return coordinator.reorderProfiles(orderedIds);
+  });
+
   ipcMain.handle(IPC_CHANNELS.UNLOCK_KILL_SWITCH, async () => {
     if (!coordinator) return { ok: false, message: 'Not initialized' };
     return coordinator.unlockKillSwitch();
