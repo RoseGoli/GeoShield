@@ -72,10 +72,10 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 
 ## Download & Installation
 
-1. Open the **[Latest Release (v2.1.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Open the **[Latest Release (v2.1.1)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
    - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**5.3 MB**, no install required, supports instant in-place updates)
-   - **[`GeoShield-Setup-2.1.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.1.0.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
+   - **[`GeoShield-Setup-2.1.1.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.1.1.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
 3. Double-click to launch and accept the Windows Administrator UAC prompt.
 
 ### Optional: Browser Companion Extension (Chrome / Edge / Brave)
@@ -137,7 +137,7 @@ npm run build
 ```
 Build outputs are generated in `src-tauri/target/release/`:
 - `geoshield.exe` — Standalone portable executable (~5.3 MB)
-- `bundle/nsis/GeoShield_2.1.0_x64-setup.exe` — NSIS Windows installer (~3.8 MB)
+- `bundle/nsis/GeoShield_2.1.1_x64-setup.exe` — NSIS Windows installer (~3.8 MB)
 
 GitHub Actions automatically builds and attaches both binaries on every `v*` tag push via [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml).
 

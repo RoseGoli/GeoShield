@@ -915,6 +915,11 @@ body.state-killswitch .power-bezel {
 }
 
 .shield-cell {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border-subtle);
   padding: 8px 3px;
   display: flex;
   align-items: center;
@@ -922,14 +927,14 @@ body.state-killswitch .power-bezel {
   gap: 4px;
   font-size: 11px;
   font-weight: 600;
-  color: #d1d5db;
-  border-right: 1px solid var(--border-subtle);
-  cursor: default;
-  transition: background 0.14s, color 0.14s;
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
 }
 
-.shield-cell:hover {
-  background: #232838;
+.shield-cell:hover,
+.shield-cell:focus-visible {
+  background: var(--panel-alt);
   color: #ffffff;
 }
 
@@ -943,19 +948,29 @@ body.state-killswitch .power-bezel {
   flex-shrink: 0;
 }
 
-/* Distinct Per-Shield Protected Dot Accents */
-.shield-webrtc.level-protected .dot { background: var(--sky); }
-.shield-dns.level-protected .dot { background: var(--blue); }
-.shield-ipv6.level-protected .dot { background: var(--violet-soft); }
-.shield-zone.level-protected .dot { background: var(--teal); }
-.shield-kill.level-protected .dot { background: var(--amber-bright); }
+/* Distinct Per-Shield Protected Accents & Subtle Tints */
+.shield-webrtc.level-protected { background: rgba(56, 189, 248, 0.08); color: #e0f2fe; }
+.shield-webrtc.level-protected .dot { background: var(--sky); box-shadow: 0 0 6px rgba(56, 189, 248, 0.65); }
 
+.shield-dns.level-protected { background: rgba(59, 130, 246, 0.08); color: #dbeafe; }
+.shield-dns.level-protected .dot { background: var(--blue); box-shadow: 0 0 6px rgba(59, 130, 246, 0.65); }
+
+.shield-ipv6.level-protected { background: rgba(167, 139, 250, 0.08); color: #ede9fe; }
+.shield-ipv6.level-protected .dot { background: var(--violet-soft); box-shadow: 0 0 6px rgba(167, 139, 250, 0.65); }
+
+.shield-zone.level-protected { background: rgba(20, 184, 166, 0.08); color: #ccfbf1; }
+.shield-zone.level-protected .dot { background: var(--teal); box-shadow: 0 0 6px rgba(20, 184, 166, 0.65); }
+
+.shield-kill.level-protected { background: rgba(245, 158, 11, 0.08); color: #fef3c7; }
+.shield-kill.level-protected .dot { background: var(--amber-bright); box-shadow: 0 0 6px rgba(245, 158, 11, 0.65); }
+
+.shield-cell.level-warning { background: rgba(245, 158, 11, 0.12); color: #fde68a; }
 .shield-cell.level-warning .dot { background: var(--amber-bright); }
 .shield-cell.level-leak {
-  background: #261417;
-  color: #fca5a5;
+  background: rgba(244, 63, 94, 0.18);
+  color: #fecdd3;
 }
-.shield-cell.level-leak .dot { background: var(--red-bright); }
+.shield-cell.level-leak .dot { background: var(--red-bright); box-shadow: 0 0 6px rgba(244, 63, 94, 0.75); }
 
 /* Sub-views (Profiles & Settings) */
 .view-sub {
