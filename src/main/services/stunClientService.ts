@@ -62,6 +62,7 @@ export class StunClientService {
         settled = true;
         clearTimeout(timer);
         try {
+          socket.removeAllListeners();
           socket.close();
         } catch {
           // Ignore close errors

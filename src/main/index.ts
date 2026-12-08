@@ -18,14 +18,22 @@ import { UpdateService } from './services/updateService';
 import { VpnDetectorService } from './services/vpnDetectorService';
 import { WebRtcProtectionService } from './services/webrtcProtectionService';
 
-// Optimize Electron memory & CPU footprint for a lean background utility
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
-app.commandLine.appendSwitch('disable-features', 'AutofillServerCommunication,MediaRouter');
+// Ultra-lightweight Electron configuration:
+// Disable Chromium's separate GPU subprocess (~50-80 MB RAM saved) since GeoShield
+// is a compact flat UI with zero WebGL/3D/video workloads.
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=80');
+app.commandLine.appendSwitch(
+  'disable-features',
+  'AutofillServerCommunication,MediaRouter,HardwareMediaKeyHandling,WebBluetooth,WebUSB'
+);
 
 let mainWindow: BrowserWindow | null = null;
 let trayService: TrayService | null = null;
 let coordinator: ProtectionCoordinator | null = null;
 let logger: LoggingService | null = null;
+let unsubState: (() => void) | null = null;
+let unsubLog: (() => void) | null = null;
 let isQuitting = false;
 
 const gotLock = app.requestSingleInstanceLock();
@@ -72,6 +80,13 @@ function createWindow(): BrowserWindow {
   const rendererHtml = path.join(__dirname, '..', 'renderer', 'index.html');
   void win.loadFile(rendererHtml);
 
+  win.on('show', () => {
+    // Sync fresh state once when reopened from system tray
+    if (coordinator && !win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.STATE_UPDATED, coordinator.getState());
+    }
+  });
+
   win.on('close', (event) => {
     const state = coordinator?.getState();
     if (!isQuitting && state?.settings.minimizeToTray) {
@@ -79,6 +94,10 @@ function createWindow(): BrowserWindow {
       win.hide();
       logger?.info('System', 'Minimized to system tray.');
     }
+  });
+
+  win.on('closed', () => {
+    mainWindow = null;
   });
 
   return win;
@@ -220,7 +239,7 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  logger = new LoggingService(200);
+  logger = new LoggingService(60);
   const store = new StateStoreService(app.getPath('userData'));
   const startupService = new StartupService(logger);
   const geoIpService = new GeoIpService(logger);
@@ -277,15 +296,16 @@ async function bootstrap(): Promise<void> {
   });
   trayService.init();
 
-  coordinator.subscribe((state) => {
+  unsubState = coordinator.subscribe((state) => {
     trayService?.update(state);
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    // Avoid waking hidden renderer process when minimized to tray
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
       mainWindow.webContents.send(IPC_CHANNELS.STATE_UPDATED, state);
     }
   });
 
-  logger.subscribe((entry) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+  unsubLog = logger.subscribe((entry) => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
       mainWindow.webContents.send(IPC_CHANNELS.LOG_ADDED, entry);
     }
   });
@@ -303,6 +323,10 @@ app.on('before-quit', (event) => {
     isQuitting = true;
     void (async () => {
       try {
+        unsubState?.();
+        unsubLog?.();
+        unsubState = null;
+        unsubLog = null;
         await coordinator?.shutdown();
       } finally {
         trayService?.destroy();

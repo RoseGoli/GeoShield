@@ -120,6 +120,9 @@
   let presetsLoaded = false;
   let toastTimer: number | null = null;
   let editorMode: 'auto' | 'manual' = 'auto';
+  let lastFlagCode: string | null | undefined = undefined;
+  let lastProfilesSig = '';
+  let lastLogSig = '';
 
   interface ShieldInfo {
     title: string;
@@ -480,9 +483,14 @@
   }
 
   function renderLogs(logs: LogEntry[]): void {
+    const drawer = document.querySelector<HTMLDetailsElement>('.log-drawer');
+    if (drawer && !drawer.open) return;
+    const sig = `${logs.length}:${logs[0]?.id ?? ''}`;
+    if (sig === lastLogSig) return;
+    lastLogSig = sig;
     const box = byId<HTMLDivElement>('logContainer');
     box.innerHTML = '';
-    for (const entry of logs.slice(0, 80)) {
+    for (const entry of logs.slice(0, 60)) {
       box.appendChild(createLogLine(entry));
     }
   }
@@ -589,9 +597,12 @@
       alertStrip.className = 'notice-bar hidden';
     }
 
-    // Location & Flag Card
+    // Location & Flag Card (memoize SVG injection to prevent DOM churn)
     const target = state.activeTarget;
-    byId<HTMLDivElement>('flagMount').innerHTML = renderFlagSvg(target?.countryCode);
+    if (target?.countryCode !== lastFlagCode) {
+      lastFlagCode = target?.countryCode;
+      byId<HTMLDivElement>('flagMount').innerHTML = renderFlagSvg(target?.countryCode);
+    }
     byId<HTMLSpanElement>('valCity').textContent = state.killSwitchEngaged
       ? 'Connection Locked'
       : (target?.city ?? 'Detecting...');
@@ -621,8 +632,12 @@
           ? 'tz-indicator warn'
           : 'tz-indicator';
 
-    renderQuickProfiles(state);
-    renderProfilesManager(state);
+    const profSig = `${enabled}:${state.settings.activeProfileId}:${JSON.stringify(state.settings.profiles)}`;
+    if (profSig !== lastProfilesSig) {
+      lastProfilesSig = profSig;
+      renderQuickProfiles(state);
+      renderProfilesManager(state);
+    }
     renderUpdateUi(state);
 
     setShieldData('pillWebRtc', 'shield-webrtc', 'webrtc', state.leakReport.webrtc, enabled);
@@ -892,7 +907,16 @@
       showToast(res.message);
     });
     byId<HTMLButtonElement>('btnClearLogs').addEventListener('click', async () => {
+      lastLogSig = '';
       await window.geoShield.clearLogs();
+    });
+
+    const logDrawer = document.querySelector<HTMLDetailsElement>('.log-drawer');
+    logDrawer?.addEventListener('toggle', () => {
+      if (logDrawer.open && currentState) {
+        lastLogSig = '';
+        renderLogs(currentState.logs);
+      }
     });
     byId<HTMLButtonElement>('btnExportLogs').addEventListener('click', async () => {
       const res = await window.geoShield.exportLogs();
@@ -904,9 +928,11 @@
     bindEvents();
     window.geoShield.onStateUpdated((state) => renderState(state));
     window.geoShield.onLogAdded((entry) => {
+      const drawer = document.querySelector<HTMLDetailsElement>('.log-drawer');
+      if (!drawer || !drawer.open) return;
       const box = byId<HTMLDivElement>('logContainer');
       box.prepend(createLogLine(entry));
-      while (box.children.length > 80) box.lastElementChild?.remove();
+      while (box.children.length > 60) box.lastElementChild?.remove();
     });
 
     const initial = await window.geoShield.getState();
