@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/RoseGoli/GeoShield/releases/latest">
-      <img src="https://img.shields.io/github/v/release/RoseGoli/GeoShield?style=for-the-badge&color=16a34a" alt="Latest Release" />
+      <img src="https://img.shields.io/github/v/release/RoseGoli/GeoShield?style=for-the-badge&color=16a34a&label=Release&cacheSeconds=300" alt="Latest Release" />
     </a>
     <a href="https://github.com/RoseGoli/GeoShield/actions/workflows/build-windows.yml">
       <img src="https://img.shields.io/github/actions/workflow/status/RoseGoli/GeoShield/build-windows.yml?style=for-the-badge&label=Windows%20Build" alt="Windows Build" />
@@ -69,10 +69,10 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 ## Download & Installation
 
-1. Go to the **[Latest Release](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Go to the **[Latest Release (v1.0.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
-   - **`GeoShield-Portable.exe`** — Single standalone executable (no installation required)
-   - **`GeoShield-Setup-1.0.0.exe`** — Full Windows installer with Start Menu & Desktop shortcut
+   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (no installation required)
+   - **[`GeoShield-Setup-1.0.0.exe`](https://github.com/RoseGoli/GeoShield/releases/download/v1.0.0/GeoShield-Setup-1.0.0.exe)** — Full Windows installer with Start Menu & Desktop shortcut
 3. Double-click to launch (accept the Windows Administrator UAC prompt for full OS-level Firewall/Timezone/Policy protection).
 
 ### Optional: Load the Browser Companion Extension (Chrome / Edge / Brave)
