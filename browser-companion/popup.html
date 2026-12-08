@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>GeoShield Companion</title>
+  <style>
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 14px;
+      background: #0b0e17;
+      color: #eef2ff;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: 12.5px;
+    }
+    h3 { margin: 0 0 8px 0; font-size: 14px; }
+    .box {
+      background: #141a2b;
+      border: 1px solid #242d47;
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .row { display: flex; justify-content: space-between; margin: 4px 0; }
+    .muted { color: #94a3b8; }
+    .ok { color: #34d399; font-weight: 600; }
+    .err { color: #f87171; font-weight: 600; }
+    button {
+      width: 100%;
+      padding: 7px;
+      border: none;
+      border-radius: 7px;
+      background: #6366f1;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <h3>GeoShield Browser Companion</h3>
+  <div class="box">
+    <div class="row"><span class="muted">Desktop Bridge</span><span id="status" class="muted">Checking...</span></div>
+    <div class="row"><span class="muted">Location</span><span id="loc">—</span></div>
+    <div class="row"><span class="muted">Coords</span><span id="coords">—</span></div>
+    <div class="row"><span class="muted">Timezone</span><span id="tz">—</span></div>
+  </div>
+  <button id="btnSync">Sync with GeoShield App</button>
+  <script src="popup.js"></script>
+</body>
+</html>

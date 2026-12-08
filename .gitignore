@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+release/
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Environment & secrets (never commit)
+.env
+.env.*
+*.pem
+*.pfx
+*.p12
+*.key
+
+# Local runtime state / snapshots
+GeoShieldData/
+original_snapshot.json
+settings.json

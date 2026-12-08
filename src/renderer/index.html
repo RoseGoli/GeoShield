@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeoShield</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="state-off">
+  <!-- Minimalist Frameless Header -->
+  <header class="titlebar">
+    <div class="brand">
+      <img src="logo.png" alt="GeoShield" class="brand-logo" width="22" height="22" />
+      <span class="brand-name">GeoShield</span>
+    </div>
+
+    <div class="titlebar-actions">
+      <button id="btnOpenProfiles" class="icon-btn" title="Profiles" aria-label="Profiles">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="4" width="7" height="7" rx="1.5"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+          <path d="M17.5 14.5v6M14.5 17.5h6"></path>
+        </svg>
+      </button>
+      <button id="btnOpenSettings" class="icon-btn" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+      <button id="btnWinMin" class="icon-btn" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="6" y1="12" x2="18" y2="12"></line>
+        </svg>
+      </button>
+      <button id="btnWinClose" class="icon-btn icon-btn-close" title="Close" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="7" y1="7" x2="17" y2="17"></line>
+          <line x1="17" y1="7" x2="7" y2="17"></line>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- PRIMARY HOME VIEW -->
+  <main id="viewHome" class="view view-home">
+    <!-- Notice / Kill Switch Lock Bar -->
+    <div id="alertStrip" class="notice-bar hidden">
+      <div class="notice-left">
+        <span class="notice-dot"></span>
+        <span id="alertText">No active VPN tunnel</span>
+      </div>
+      <button id="btnAlertAction" class="notice-btn hidden">Action</button>
+    </div>
+
+    <!-- Hero Power Panel -->
+    <section class="hero-panel">
+      <svg class="map-backdrop" viewBox="0 0 360 190" fill="none" aria-hidden="true">
+        <g fill="#FFFFFF" opacity="0.06">
+          <circle cx="54" cy="48" r="1.5"/><circle cx="66" cy="44" r="1.5"/><circle cx="78" cy="48" r="1.5"/>
+          <circle cx="60" cy="58" r="1.5"/><circle cx="72" cy="58" r="1.5"/><circle cx="84" cy="60" r="1.5"/>
+          <circle cx="70" cy="70" r="1.5"/><circle cx="82" cy="74" r="1.5"/><circle cx="94" cy="86" r="1.5"/>
+          <circle cx="98" cy="100" r="1.5"/><circle cx="106" cy="112" r="1.5"/><circle cx="100" cy="124" r="1.5"/>
+          <circle cx="164" cy="44" r="1.5"/><circle cx="176" cy="42" r="1.5"/><circle cx="188" cy="46" r="1.5"/>
+          <circle cx="168" cy="56" r="1.5"/><circle cx="180" cy="56" r="1.5"/><circle cx="194" cy="58" r="1.5"/>
+          <circle cx="176" cy="74" r="1.5"/><circle cx="188" cy="76" r="1.5"/><circle cx="182" cy="90" r="1.5"/>
+          <circle cx="186" cy="106" r="1.5"/><circle cx="222" cy="48" r="1.5"/><circle cx="236" cy="46" r="1.5"/>
+          <circle cx="250" cy="50" r="1.5"/><circle cx="264" cy="54" r="1.5"/><circle cx="242" cy="62" r="1.5"/>
+          <circle cx="258" cy="66" r="1.5"/><circle cx="274" cy="68" r="1.5"/><circle cx="288" cy="64" r="1.5"/>
+          <circle cx="268" cy="82" r="1.5"/><circle cx="284" cy="86" r="1.5"/><circle cx="292" cy="116" r="1.5"/>
+          <circle cx="304" cy="122" r="1.5"/><circle cx="296" cy="130" r="1.5"/>
+        </g>
+        <path d="M0 155 Q90 120 180 142 T360 126" stroke="rgba(255,255,255,0.04)" stroke-width="1" fill="none"/>
+      </svg>
+
+      <div class="hero-content">
+        <div class="status-pill" id="statusPill">
+          <span class="status-dot"></span>
+          <span id="statusHeading">Checking</span>
+        </div>
+
+        <div class="power-stage">
+          <button id="btnMasterPower" class="power-switch" aria-pressed="false" title="Toggle Protection">
+            <span class="power-bezel">
+              <svg class="power-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2.5v8.5"></path>
+                <path d="M17.5 6.2a7.8 7.8 0 1 1-11 0"></path>
+              </svg>
+            </span>
+          </button>
+        </div>
+
+        <div id="statusSubtitle" class="status-caption">Detecting network and shields...</div>
+      </div>
+    </section>
+
+    <!-- Location Card with Crisp Country Flag -->
+    <section class="panel location-panel">
+      <div class="location-main">
+        <div id="flagMount" class="flag-box" aria-hidden="true"></div>
+        <div class="location-info">
+          <div class="location-title-row">
+            <span id="valCity" class="loc-city">Detecting...</span>
+            <span id="valModeBadge" class="mode-tag">AUTO</span>
+          </div>
+          <div id="valCountry" class="loc-country">Waiting for GeoIP</div>
+        </div>
+      </div>
+
+      <div class="specs-list">
+        <div class="spec-row">
+          <span class="spec-label">Public IP</span>
+          <span id="valPublicIp" class="spec-value mono">—</span>
+        </div>
+        <div class="spec-row">
+          <span class="spec-label">VPN Adapter</span>
+          <span id="valVpnAdapter" class="spec-value">Checking...</span>
+        </div>
+        <div class="spec-row">
+          <span class="spec-label">Timezone</span>
+          <div class="spec-tz">
+            <span id="valSystemTz" class="spec-value">—</span>
+            <span id="valTzBadge" class="tz-indicator"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- One-Click Quick Profiles Strip -->
+    <section class="profiles-strip-wrap">
+      <div class="section-bar">
+        <span class="section-label">Quick Profiles</span>
+        <button id="btnManageProfiles" class="text-btn">Manage</button>
+      </div>
+      <div id="quickProfilesRow" class="quick-profiles-row"></div>
+    </section>
+
+    <!-- Active Shields Bar with Styled Floating Hover Popover -->
+    <section class="shields-section">
+      <div class="section-bar">
+        <span class="section-label">Active Shields</span>
+        <button id="btnQuickRescan" class="text-btn">Re-check</button>
+      </div>
+
+      <div class="shield-popover-anchor">
+        <div id="shieldPopover" class="shield-popover hidden" role="tooltip">
+          <div class="popover-head">
+            <span id="popoverTitle" class="popover-title">WebRTC / STUN</span>
+            <span id="popoverBadge" class="popover-badge">PROTECTED</span>
+          </div>
+          <div id="popoverSummary" class="popover-summary">Protected</div>
+          <div id="popoverDetails" class="popover-details">Details...</div>
+          <div id="popoverCaret" class="popover-caret"></div>
+        </div>
+
+        <div class="shield-strip">
+          <div id="pillWebRtc" class="shield-cell" data-shield="webrtc">
+            <span class="dot"></span>
+            <span>WebRTC</span>
+          </div>
+          <div id="pillDns" class="shield-cell" data-shield="dns">
+            <span class="dot"></span>
+            <span>DNS</span>
+          </div>
+          <div id="pillIpv6" class="shield-cell" data-shield="ipv6">
+            <span class="dot"></span>
+            <span>IPv6</span>
+          </div>
+          <div id="pillTz" class="shield-cell" data-shield="timezone">
+            <span class="dot"></span>
+            <span>Zone</span>
+          </div>
+          <div id="pillKillSwitch" class="shield-cell" data-shield="killswitch">
+            <span class="dot"></span>
+            <span>Kill</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- PROFILES MANAGER VIEW -->
+  <aside id="viewProfiles" class="view view-sub hidden">
+    <div class="settings-header">
+      <button id="btnProfilesBack" class="back-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6"></polyline>
+        </svg>
+        <span>Profiles</span>
+      </button>
+      <button id="btnNewProfile" class="btn btn-solid btn-xs">+ New Profile</button>
+    </div>
+
+    <div class="settings-body">
+      <!-- Profile List -->
+      <div id="profilesList" class="profiles-list"></div>
+
+      <!-- Profile Editor Drawer -->
+      <div id="profileEditor" class="panel editor-card hidden">
+        <div class="editor-head">
+          <span id="editorTitle" class="editor-title">New Profile</span>
+          <button id="btnCancelProfile" class="text-btn">Cancel</button>
+        </div>
+
+        <div class="editor-fields">
+          <input type="hidden" id="hidProfileId" />
+          <div class="field-label">Profile Name</div>
+          <input type="text" id="txtProfName" class="field" placeholder="e.g. Work — Zurich, Strict Stealth" />
+
+          <div class="field-label">Location Mode</div>
+          <div class="seg-control">
+            <button type="button" id="btnProfModeAuto" class="seg-btn active">Auto (VPN IP)</button>
+            <button type="button" id="btnProfModeManual" class="seg-btn">Manual City</button>
+          </div>
+
+          <div id="profManualFields" class="manual-sub hidden">
+            <div class="preset-preview">
+              <div id="profFlagMount" class="flag-box flag-sm"></div>
+              <select id="selProfPreset" class="field"></select>
+            </div>
+            <div class="field-grid">
+              <input type="text" id="txtProfCity" class="field" placeholder="City" />
+              <input type="text" id="txtProfCC" class="field mono" maxlength="2" placeholder="CH" />
+              <input type="number" step="0.0001" id="txtProfLat" class="field mono" placeholder="Lat" />
+              <input type="number" step="0.0001" id="txtProfLon" class="field mono" placeholder="Lon" />
+            </div>
+            <input type="text" id="txtProfTz" class="field mono" placeholder="Europe/Zurich" />
+          </div>
+
+          <div class="editor-toggles">
+            <label class="mini-check"><input type="checkbox" id="chkProfKillSwitch" checked /> <span>Kill Switch (Cut off on VPN drop)</span></label>
+            <label class="mini-check"><input type="checkbox" id="chkProfStrictRtc" /> <span>Strict WebRTC Block (All STUN)</span></label>
+            <label class="mini-check"><input type="checkbox" id="chkProfIpv6" checked /> <span>Block IPv6 Leaks</span></label>
+            <label class="mini-check"><input type="checkbox" id="chkProfDns" checked /> <span>DNS Leak Protection</span></label>
+            <label class="mini-check"><input type="checkbox" id="chkProfLocation" checked /> <span>Location Spoofing</span></label>
+            <label class="mini-check"><input type="checkbox" id="chkProfTimezone" checked /> <span>Timezone Sync</span></label>
+            <label class="mini-check"><input type="checkbox" id="chkProfLocale" /> <span>Sync Regional Locale Format</span></label>
+          </div>
+
+          <div class="btn-split-tight">
+            <button id="btnSaveProfile" class="btn btn-outline">Save</button>
+            <button id="btnSaveRunProfile" class="btn btn-solid">Save &amp; Run</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- SECONDARY SETTINGS VIEW (Gear Icon) -->
+  <aside id="viewSettings" class="view view-sub hidden">
+    <div class="settings-header">
+      <button id="btnBackHome" class="back-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6"></polyline>
+        </svg>
+        <span>Settings</span>
+      </button>
+      <span id="settingsPrivBadge" class="priv-tag">Admin</span>
+    </div>
+
+    <div class="settings-body">
+      <!-- Protection & Kill Switch -->
+      <div class="settings-section">
+        <div class="settings-title">Protection &amp; Fail-Safe</div>
+        <div class="panel settings-card">
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">VPN Kill Switch</span>
+              <span class="setting-desc">Cut off internet if VPN drops or corrupts</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkKillSwitch" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Strict WebRTC Blocking</span>
+              <span class="setting-desc">Block all STUN UDP traffic globally</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkWebRtcStrict" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Block IPv6 Leaks</span>
+              <span class="setting-desc">Block outbound IPv6 on IPv4 VPNs</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkBlockIpv6" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Sync Regional Format</span>
+              <span class="setting-desc">Update Windows locale date/time format</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkLocaleSync" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Browser Companion Bridge</span>
+              <span class="setting-desc">Localhost sync for Chrome/Edge/Brave</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkBridge" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <div class="row-action">
+            <button id="btnOpenCompanion" class="btn btn-outline btn-full">Open Extension Folder</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Location Mode -->
+      <div class="settings-section">
+        <div class="settings-title">Location</div>
+        <div class="panel settings-card">
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Automatic VPN Sync</span>
+              <span class="setting-desc">Match timezone &amp; region to VPN IP</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkAutoMode" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <div id="manualPanel" class="manual-box hidden">
+            <input type="text" id="txtPresetSearch" class="field" placeholder="Search city or country..." />
+            <div class="preset-preview">
+              <div id="manualFlagMount" class="flag-box flag-sm"></div>
+              <select id="selPreset" class="field"></select>
+            </div>
+            <div class="field-grid">
+              <input type="text" id="txtManualCity" class="field" placeholder="City" />
+              <input type="text" id="txtManualCountryCode" class="field mono" maxlength="2" placeholder="US" />
+              <input type="number" step="0.0001" id="txtManualLat" class="field mono" placeholder="Lat" />
+              <input type="number" step="0.0001" id="txtManualLon" class="field mono" placeholder="Lon" />
+            </div>
+            <input type="text" id="txtManualTz" class="field mono" placeholder="IANA Timezone (e.g. Europe/Zurich)" />
+            <button id="btnApplyManual" class="btn btn-solid btn-full">Apply Location</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- General Preferences -->
+      <div class="settings-section">
+        <div class="settings-title">Application</div>
+        <div class="panel settings-card">
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Start with Windows</span>
+              <span class="setting-desc">Launch minimized to system tray</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkStartup" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Minimize to Tray on Close</span>
+              <span class="setting-desc">Keep shields running in background</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkMinTray" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">Restore Settings on Quit</span>
+              <span class="setting-desc">Revert OS changes when exiting</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkRestoreOnExit" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+
+          <label class="setting-row">
+            <div class="setting-copy">
+              <span class="setting-name">VPN Disconnect Alert</span>
+              <span class="setting-desc">Show warning when VPN drops</span>
+            </div>
+            <div class="toggle">
+              <input type="checkbox" id="chkWarnVpn" />
+              <span class="toggle-track"></span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <!-- Diagnostics & Recovery -->
+      <div class="settings-section">
+        <div class="settings-title">Diagnostics</div>
+        <div class="panel settings-card">
+          <div class="btn-split">
+            <button id="btnRunLeakTest" class="btn btn-outline">Run Leak Test</button>
+            <button id="btnRestoreOriginal" class="btn btn-danger">Restore Defaults</button>
+          </div>
+
+          <details class="log-drawer">
+            <summary>Activity Log</summary>
+            <div class="log-tools">
+              <button id="btnExportLogs" class="text-btn">Export</button>
+              <button id="btnClearLogs" class="text-btn">Clear</button>
+            </div>
+            <div id="logContainer" class="log-box mono"></div>
+          </details>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script defer src="app.js"></script>
+</body>
+</html>
