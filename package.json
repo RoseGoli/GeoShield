@@ -12,8 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
     "start": "npm run build && electron .",
     "dev": "npm run build && electron . --dev",
-    "dist:win": "npm run build && electron-builder --win portable nsis",
-    "dist:portable": "npm run build && electron-builder --win portable"
+    "dist:win": "npm run build && electron-builder --win portable nsis --publish never",
+    "dist:portable": "npm run build && electron-builder --win portable --publish never"
   },
   "keywords": [
     "privacy",
