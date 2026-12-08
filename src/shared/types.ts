@@ -171,11 +171,6 @@ export interface RegistryBackupEntry {
   valueData?: string;
 }
 
-export interface FirewallProfileBackup {
-  name: string;
-  defaultOutboundAction: string;
-}
-
 export interface SystemStateSnapshot {
   capturedAt: string;
   originalWindowsTimezone: string | null;
@@ -183,11 +178,6 @@ export interface SystemStateSnapshot {
   originalLocale: string | null;
   registryBackups: RegistryBackupEntry[];
   createdFirewallRules: string[];
-  originalFirewallOutboundProfiles?: FirewallProfileBackup[];
-  dnsModifiedAdapters: Array<{
-    interfaceAlias: string;
-    originalDnsServers: string[];
-  }>;
 }
 
 export interface LogEntry {
@@ -238,28 +228,3 @@ export interface BridgeProfilePayload {
   locale: string | null;
   updatedAt: string;
 }
-
-export const IPC_CHANNELS = {
-  GET_STATE: 'geoshield:get-state',
-  SET_PROTECTION: 'geoshield:set-protection',
-  REFRESH_ALL: 'geoshield:refresh-all',
-  RUN_LEAK_TEST: 'geoshield:run-leak-test',
-  UPDATE_SETTINGS: 'geoshield:update-settings',
-  APPLY_MANUAL_OVERRIDE: 'geoshield:apply-manual-override',
-  RUN_PROFILE: 'geoshield:run-profile',
-  SAVE_PROFILE: 'geoshield:save-profile',
-  DELETE_PROFILE: 'geoshield:delete-profile',
-  REORDER_PROFILES: 'geoshield:reorder-profiles',
-  UNLOCK_KILL_SWITCH: 'geoshield:unlock-kill-switch',
-  CHECK_UPDATES: 'geoshield:check-updates',
-  INSTALL_UPDATE: 'geoshield:install-update',
-  RESTORE_ORIGINAL: 'geoshield:restore-original',
-  RELAUNCH_ADMIN: 'geoshield:relaunch-admin',
-  CLEAR_LOGS: 'geoshield:clear-logs',
-  EXPORT_LOGS: 'geoshield:export-logs',
-  OPEN_COMPANION_FOLDER: 'geoshield:open-companion-folder',
-  WINDOW_MINIMIZE: 'geoshield:window-minimize',
-  WINDOW_CLOSE: 'geoshield:window-close',
-  STATE_UPDATED: 'geoshield:state-updated',
-  LOG_ADDED: 'geoshield:log-added'
-} as const;

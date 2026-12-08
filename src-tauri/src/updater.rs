@@ -237,8 +237,8 @@ where
         let chunk = chunk_res.map_err(|e| format!("Stream error: {}", e))?;
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
         downloaded += chunk.len() as u64;
-        if total > 0 {
-            let pct = ((downloaded * 100) / total).min(100) as u8;
+        if let Some(raw_pct) = (downloaded * 100).checked_div(total) {
+            let pct = raw_pct.min(100) as u8;
             if pct >= last_pct.saturating_add(3) || pct == 100 {
                 last_pct = pct;
                 on_progress(pct);
