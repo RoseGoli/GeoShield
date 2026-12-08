@@ -58,7 +58,8 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 - **One-Click Automatic Protection** — Automatically detects your VPN IP (with multi-provider GeoIP failover: `ipwho.is` → `ipapi.co` → `ip-api.com` → `freeipapi.com`), syncs Windows timezone (`tzutil`), locks hardware Wi-Fi/GPS location fallback, and applies WebRTC, DNS, and IPv6 shields automatically.
 - **Universal VPN Kill Switch (All VPNs Supported)** — Monitors active interfaces every 2 seconds in pure JS (zero idle CPU). Supports **WireGuard, OpenVPN, TAP/Wintun, V2Ray / Xray / v2RayTun, Sing-Box, Clash / Mihomo, Hiddify, Nekoray, Proton VPN, Mullvad, Windscribe, NordVPN, Tailscale, Cloudflare WARP, Cisco AnyConnect, GlobalProtect, SoftEther, Windows IKEv2/L2TP/SSTP**, and any virtual tunnel holding a default route. If your VPN disconnects or stalls, Windows Defender Firewall immediately blocks outbound non-VPN internet while keeping LAN & VPN client reconnects allowed—automatically unlocking once your VPN reconnects.
-- **Custom Profiles (Create, Edit, Delete & One-Click Run)** — Build custom combinations of Auto/Manual location, Kill Switch, Strict WebRTC, IPv6 block, DNS protection, and Locale sync. Switch profiles in one click from the main screen or the Windows system tray.
+- **Custom Profiles (Max Privacy Default)** — Ships with 2 streamlined profiles (**Max Privacy** active by default with Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync, plus **Balanced**), and lets you create, edit, delete, and activate custom profiles in one click from the main screen or system tray.
+- **In-App Remote Updates from GitHub** — Checks GitHub Releases automatically on launch (or on demand in Settings → *Software Update*), streams new Windows releases with live progress, and self-updates in place without opening a browser or manual installer.
 - **OS-Level WebRTC Leak Prevention + Live STUN Probe** — Writes official Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, and Firefox** and applies Windows Defender Firewall outbound UDP STUN rules (VPN-interface scoped or global Strict mode). Includes a built-in pure Node.js **RFC 5389 UDP STUN client** to detect real WebRTC leaks in real time.
 - **DNS & IPv6 Leak Prevention** — Disables Windows **Smart Multi-Homed Name Resolution**, blocks outbound TCP/UDP port `53` on physical non-VPN adapters, optionally blocks global IPv6 (`2000::/3`) on IPv4-only VPNs, and flushes the Windows DNS resolver cache.
 - **Bundled Browser Companion Extension** — Optional Manifest V3 extension (`browser-companion/`) synced via a read-only localhost bridge (`127.0.0.1:47821`) for exact `navigator.geolocation` coordinate spoofing (with realistic ±35m jitter) and `Intl.DateTimeFormat` consistency inside browsers.
@@ -69,10 +70,10 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 ## Download & Installation
 
-1. Go to the **[Latest Release (v1.0.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Go to the **[Latest Release (v1.1.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
-   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (no installation required)
-   - **[`GeoShield-Setup-1.0.0.exe`](https://github.com/RoseGoli/GeoShield/releases/download/v1.0.0/GeoShield-Setup-1.0.0.exe)** — Full Windows installer with Start Menu & Desktop shortcut
+   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (no installation required; supports silent in-app self-updates)
+   - **[`GeoShield-Setup-1.1.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-1.1.0.exe)** — Full Windows installer with Start Menu & Desktop shortcut
 3. Double-click to launch (accept the Windows Administrator UAC prompt for full OS-level Firewall/Timezone/Policy protection).
 
 ### Optional: Load the Browser Companion Extension (Chrome / Edge / Brave)

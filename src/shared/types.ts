@@ -126,10 +126,24 @@ export interface ProtectionProfile {
   timezoneSpoofingEnabled: boolean;
 }
 
+export type UpdateStatus = 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'installing' | 'error';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  downloadProgress: number;
+  message: string;
+  checkedAt: string | null;
+}
+
 export interface AppSettings {
   protectionEnabled: boolean;
   autoMode: boolean;
   killSwitchEnabled: boolean;
+  autoCheckUpdates: boolean;
   locationSpoofingEnabled: boolean;
   webrtcProtectionEnabled: boolean;
   webrtcStrictMode: boolean;
@@ -190,6 +204,7 @@ export interface DashboardState {
   killSwitchEngaged: boolean;
   killSwitchReason: string | null;
   waitingForVpn: boolean;
+  updateState: UpdateState;
   settings: AppSettings;
   geoIp: GeoLocationInfo | null;
   activeTarget: ActiveLocationTarget | null;
@@ -235,6 +250,8 @@ export const IPC_CHANNELS = {
   SAVE_PROFILE: 'geoshield:save-profile',
   DELETE_PROFILE: 'geoshield:delete-profile',
   UNLOCK_KILL_SWITCH: 'geoshield:unlock-kill-switch',
+  CHECK_UPDATES: 'geoshield:check-updates',
+  INSTALL_UPDATE: 'geoshield:install-update',
   RESTORE_ORIGINAL: 'geoshield:restore-original',
   RELAUNCH_ADMIN: 'geoshield:relaunch-admin',
   CLEAR_LOGS: 'geoshield:clear-logs',

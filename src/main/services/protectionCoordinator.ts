@@ -26,6 +26,7 @@ import { LoggingService } from './loggingService';
 import { StartupService } from './startupService';
 import { DEFAULT_SETTINGS, StateStoreService } from './stateStoreService';
 import { TimezoneLocaleService } from './timezoneLocaleService';
+import { UpdateService } from './updateService';
 import { VpnDetectorService } from './vpnDetectorService';
 import { WebRtcProtectionService } from './webrtcProtectionService';
 
@@ -47,6 +48,7 @@ export class ProtectionCoordinator {
   private readonly dnsIpService: DnsIpProtectionService;
   private readonly killSwitchService: KillSwitchService;
   private readonly leakDetector: LeakDetectionService;
+  private readonly updateService: UpdateService;
   private readonly bridgeServer: LocalBridgeServer;
 
   private isAdmin = false;
@@ -74,7 +76,8 @@ export class ProtectionCoordinator {
     webrtcService: WebRtcProtectionService,
     dnsIpService: DnsIpProtectionService,
     killSwitchService: KillSwitchService,
-    leakDetector: LeakDetectionService
+    leakDetector: LeakDetectionService,
+    updateService: UpdateService
   ) {
     this.logger = logger;
     this.store = store;
@@ -87,7 +90,9 @@ export class ProtectionCoordinator {
     this.dnsIpService = dnsIpService;
     this.killSwitchService = killSwitchService;
     this.leakDetector = leakDetector;
+    this.updateService = updateService;
     this.bridgeServer = new LocalBridgeServer(logger, () => this.getBridgeProfile());
+    this.updateService.subscribe(() => this.emitState());
 
     const now = new Date().toISOString();
     this.vpnStatus = {
@@ -152,6 +157,20 @@ export class ProtectionCoordinator {
     this.lastFullSyncMs = Date.now();
     await this.refreshAll(this.settings.protectionEnabled);
     this.startPolling();
+
+    if (this.settings.autoCheckUpdates) {
+      void this.updateService.checkForUpdates();
+    }
+  }
+
+  public async checkForUpdates(): Promise<ActionResult> {
+    return this.updateService.checkForUpdates();
+  }
+
+  public async installUpdate(): Promise<ActionResult> {
+    return this.updateService.downloadAndApplyUpdate(async () => {
+      await this.shutdown();
+    });
   }
 
   private computeInterfaceFingerprint(): string {
@@ -795,6 +814,7 @@ export class ProtectionCoordinator {
       killSwitchEngaged: this.killSwitchService.isEngaged(),
       killSwitchReason: this.killSwitchService.getReason(),
       waitingForVpn: this.killSwitchService.isEngaged() && !this.vpnStatus.connected,
+      updateState: this.updateService.getState(),
       settings: {
         ...this.settings,
         manualOverride: { ...this.settings.manualOverride },

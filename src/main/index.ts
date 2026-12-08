@@ -14,6 +14,7 @@ import { StateStoreService } from './services/stateStoreService';
 import { StunClientService } from './services/stunClientService';
 import { TimezoneLocaleService } from './services/timezoneLocaleService';
 import { TrayService } from './services/trayService';
+import { UpdateService } from './services/updateService';
 import { VpnDetectorService } from './services/vpnDetectorService';
 import { WebRtcProtectionService } from './services/webrtcProtectionService';
 
@@ -134,6 +135,16 @@ function wireIpcHandlers(): void {
     return coordinator.unlockKillSwitch();
   });
 
+  ipcMain.handle(IPC_CHANNELS.CHECK_UPDATES, async () => {
+    if (!coordinator) return { ok: false, message: 'Not initialized' };
+    return coordinator.checkForUpdates();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.INSTALL_UPDATE, async () => {
+    if (!coordinator) return { ok: false, message: 'Not initialized' };
+    return coordinator.installUpdate();
+  });
+
   ipcMain.handle(IPC_CHANNELS.RESTORE_ORIGINAL, async () => {
     if (!coordinator) return { ok: false, message: 'Not initialized' };
     return coordinator.restoreAllOriginalSettings();
@@ -220,6 +231,7 @@ async function bootstrap(): Promise<void> {
   const webrtcService = new WebRtcProtectionService(logger, store);
   const dnsIpService = new DnsIpProtectionService(logger, store);
   const killSwitchService = new KillSwitchService(logger, store);
+  const updateService = new UpdateService(logger);
   const leakDetector = new LeakDetectionService(
     stunClient,
     tzLocaleService,
@@ -239,7 +251,8 @@ async function bootstrap(): Promise<void> {
     webrtcService,
     dnsIpService,
     killSwitchService,
-    leakDetector
+    leakDetector,
+    updateService
   );
 
   wireIpcHandlers();

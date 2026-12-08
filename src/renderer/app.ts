@@ -105,6 +105,17 @@
     }
   }
 
+  const ICON_SHIELD = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
+  const ICON_SLIDERS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18"/></svg>`;
+  const ICON_EDIT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
+  const ICON_TRASH = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>`;
+
+  function profileTheme(p: ProtectionProfile): 'stealth' | 'manual' | 'auto' {
+    if (p.mode === 'manual') return 'manual';
+    if (p.webrtcStrictMode) return 'stealth';
+    return 'auto';
+  }
+
   let currentState: DashboardState | null = null;
   let presetsLoaded = false;
   let toastTimer: number | null = null;
@@ -138,10 +149,10 @@
     }
   }
 
-  function setShieldData(cellId: string, key: string, vector: LeakVectorStatus, enabled: boolean): void {
+  function setShieldData(cellId: string, baseClass: string, key: string, vector: LeakVectorStatus, enabled: boolean): void {
     const el = byId<HTMLDivElement>(cellId);
     const level = enabled ? vector.status : 'unknown';
-    el.className = `shield-cell level-${level}`;
+    el.className = `shield-cell ${baseClass} level-${level}`;
     const badgeText = !enabled
       ? 'OFF'
       : vector.status === 'protected'
@@ -171,7 +182,6 @@
     byId<HTMLDivElement>('popoverSummary').textContent = info.summary;
     byId<HTMLDivElement>('popoverDetails').textContent = info.details;
 
-    // Align caret cleanly above hovered cell
     const anchor = cell.closest('.shield-popover-anchor') as HTMLElement | null;
     if (anchor) {
       const aRect = anchor.getBoundingClientRect();
@@ -216,27 +226,54 @@
   }
 
   function renderQuickProfiles(state: DashboardState): void {
-    const row = byId<HTMLDivElement>('quickProfilesRow');
-    row.innerHTML = '';
+    const grid = byId<HTMLDivElement>('quickProfilesRow');
+    grid.innerHTML = '';
+
     for (const prof of state.settings.profiles) {
-      const btn = document.createElement('button');
+      const theme = profileTheme(prof);
       const isActive = state.settings.protectionEnabled && state.settings.activeProfileId === prof.id;
-      btn.className = `profile-chip${isActive ? ' active' : ''}`;
-      btn.title = `One-click run "${prof.name}"`;
 
-      const flag = document.createElement('span');
-      flag.className = 'flag-box flag-xs';
-      flag.innerHTML = renderFlagSvg(prof.mode === 'manual' ? prof.location.countryCode : state.activeTarget?.countryCode);
+      const card = document.createElement('button');
+      card.className = `qp-card theme-${theme}${isActive ? ' active' : ''}`;
+      card.title = `One-click activate "${prof.name}"`;
 
-      const label = document.createElement('span');
-      label.textContent = prof.name;
+      const left = document.createElement('div');
+      left.className = 'qp-left';
 
-      btn.append(flag, label);
-      btn.addEventListener('click', async () => {
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'qp-icon';
+      iconWrap.innerHTML =
+        theme === 'manual'
+          ? renderFlagSvg(prof.location.countryCode)
+          : theme === 'stealth'
+            ? ICON_SHIELD
+            : ICON_SLIDERS;
+
+      const text = document.createElement('div');
+      text.className = 'qp-text';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'qp-name';
+      nameEl.textContent = prof.name;
+      const subEl = document.createElement('span');
+      subEl.className = 'qp-sub';
+      subEl.textContent =
+        theme === 'manual'
+          ? `${prof.location.city}, ${prof.location.countryCode}`
+          : theme === 'stealth'
+            ? 'Strict · Kill Switch'
+            : 'Auto · VPN WebRTC';
+      text.append(nameEl, subEl);
+      left.append(iconWrap, text);
+
+      const dot = document.createElement('span');
+      dot.className = 'qp-dot';
+
+      card.append(left, dot);
+      card.addEventListener('click', async () => {
         const res = await window.geoShield.runProfile(prof.id);
         showToast(res.message);
       });
-      row.appendChild(btn);
+      grid.appendChild(card);
     }
   }
 
@@ -260,8 +297,7 @@
       byId<HTMLInputElement>('chkProfStrictRtc').checked = profile.webrtcStrictMode;
       byId<HTMLInputElement>('chkProfIpv6').checked = profile.blockIpv6Leak;
       byId<HTMLInputElement>('chkProfDns').checked = profile.dnsIpProtectionEnabled;
-      byId<HTMLInputElement>('chkProfLocation').checked = profile.locationSpoofingEnabled;
-      byId<HTMLInputElement>('chkProfTimezone').checked = profile.timezoneSpoofingEnabled;
+      byId<HTMLInputElement>('chkProfLocation').checked = profile.locationSpoofingEnabled && profile.timezoneSpoofingEnabled;
       byId<HTMLInputElement>('chkProfLocale').checked = profile.localeSyncEnabled;
     } else {
       const def = currentState?.presets[0];
@@ -279,11 +315,10 @@
         byId<HTMLDivElement>('profFlagMount').innerHTML = renderFlagSvg(def.countryCode);
       }
       byId<HTMLInputElement>('chkProfKillSwitch').checked = true;
-      byId<HTMLInputElement>('chkProfStrictRtc').checked = false;
+      byId<HTMLInputElement>('chkProfStrictRtc').checked = true;
       byId<HTMLInputElement>('chkProfIpv6').checked = true;
       byId<HTMLInputElement>('chkProfDns').checked = true;
       byId<HTMLInputElement>('chkProfLocation').checked = true;
-      byId<HTMLInputElement>('chkProfTimezone').checked = true;
       byId<HTMLInputElement>('chkProfLocale').checked = false;
     }
     editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -307,6 +342,7 @@
     const cc = byId<HTMLInputElement>('txtProfCC').value.trim().toUpperCase() || 'US';
     const lat = Number.parseFloat(byId<HTMLInputElement>('txtProfLat').value);
     const lon = Number.parseFloat(byId<HTMLInputElement>('txtProfLon').value);
+    const locTz = byId<HTMLInputElement>('chkProfLocation').checked;
 
     return {
       id: byId<HTMLInputElement>('hidProfileId').value.trim(),
@@ -326,8 +362,8 @@
       webrtcStrictMode: byId<HTMLInputElement>('chkProfStrictRtc').checked,
       blockIpv6Leak: byId<HTMLInputElement>('chkProfIpv6').checked,
       dnsIpProtectionEnabled: byId<HTMLInputElement>('chkProfDns').checked,
-      locationSpoofingEnabled: byId<HTMLInputElement>('chkProfLocation').checked,
-      timezoneSpoofingEnabled: byId<HTMLInputElement>('chkProfTimezone').checked,
+      locationSpoofingEnabled: locTz,
+      timezoneSpoofingEnabled: locTz,
       localeSyncEnabled: byId<HTMLInputElement>('chkProfLocale').checked
     };
   }
@@ -337,76 +373,100 @@
     list.innerHTML = '';
 
     for (const prof of state.settings.profiles) {
+      const theme = profileTheme(prof);
       const isActive = state.settings.protectionEnabled && state.settings.activeProfileId === prof.id;
+
       const card = document.createElement('div');
-      card.className = `profile-card${isActive ? ' active' : ''}`;
+      card.className = `profile-card theme-${theme}${isActive ? ' active' : ''}`;
 
       const top = document.createElement('div');
       top.className = 'profile-card-top';
 
       const left = document.createElement('div');
       left.className = 'profile-card-left';
-      const flag = document.createElement('div');
-      flag.className = 'flag-box flag-sm';
-      flag.innerHTML = renderFlagSvg(prof.mode === 'manual' ? prof.location.countryCode : null);
+
+      const avatar = document.createElement('div');
+      if (theme === 'manual') {
+        avatar.className = 'flag-box flag-sm';
+        avatar.innerHTML = renderFlagSvg(prof.location.countryCode);
+      } else {
+        avatar.className = 'profile-avatar';
+        avatar.innerHTML = theme === 'stealth' ? ICON_SHIELD : ICON_SLIDERS;
+      }
 
       const copy = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'profile-card-title';
-      title.textContent = prof.name;
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = prof.name;
+      title.appendChild(titleSpan);
+      if (isActive) {
+        const chip = document.createElement('span');
+        chip.className = 'active-chip';
+        chip.textContent = 'Active';
+        title.appendChild(chip);
+      }
+
       const sub = document.createElement('div');
       sub.className = 'profile-card-sub';
       sub.textContent =
         prof.mode === 'auto'
-          ? 'Auto-sync to active VPN IP'
-          : `${prof.location.city}, ${prof.location.countryCode} (${prof.location.ianaTimezone})`;
+          ? 'Automatic VPN IP sync'
+          : `${prof.location.city}, ${prof.location.countryCode} · ${prof.location.ianaTimezone}`;
       copy.append(title, sub);
-      left.append(flag, copy);
+      left.append(avatar, copy);
 
-      const runBtn = document.createElement('button');
-      runBtn.className = 'btn btn-solid btn-xs';
-      runBtn.textContent = isActive ? 'Active' : 'Run';
-      runBtn.addEventListener('click', async () => {
-        const res = await window.geoShield.runProfile(prof.id);
-        showToast(res.message);
-        setView('home');
-      });
+      const controls = document.createElement('div');
+      controls.className = 'profile-card-controls';
 
-      top.append(left, runBtn);
-
-      const tags = document.createElement('div');
-      tags.className = 'profile-tags';
-      const tagList: string[] = [];
-      if (prof.killSwitchEnabled) tagList.push('Kill Switch');
-      if (prof.webrtcStrictMode) tagList.push('Strict WebRTC');
-      if (prof.blockIpv6Leak) tagList.push('IPv6 Block');
-      if (prof.dnsIpProtectionEnabled) tagList.push('DNS Shield');
-      if (prof.localeSyncEnabled) tagList.push('Locale Sync');
-      for (const t of tagList) {
-        const s = document.createElement('span');
-        s.className = 'mini-tag';
-        s.textContent = t;
-        tags.appendChild(s);
+      if (!isActive) {
+        const runBtn = document.createElement('button');
+        runBtn.className = `btn ${theme === 'stealth' ? 'btn-violet' : 'btn-primary'} btn-xs`;
+        runBtn.textContent = 'Run';
+        runBtn.addEventListener('click', async () => {
+          const res = await window.geoShield.runProfile(prof.id);
+          showToast(res.message);
+          setView('home');
+        });
+        controls.appendChild(runBtn);
       }
 
-      const actions = document.createElement('div');
-      actions.className = 'profile-actions';
       const editBtn = document.createElement('button');
-      editBtn.className = 'btn btn-outline btn-xs';
-      editBtn.textContent = 'Edit';
+      editBtn.className = 'mini-icon-btn';
+      editBtn.title = 'Edit profile';
+      editBtn.innerHTML = ICON_EDIT;
       editBtn.addEventListener('click', () => openProfileEditor(prof));
 
       const delBtn = document.createElement('button');
-      delBtn.className = 'btn btn-danger btn-xs';
-      delBtn.textContent = 'Delete';
+      delBtn.className = 'mini-icon-btn danger';
+      delBtn.title = 'Delete profile';
+      delBtn.innerHTML = ICON_TRASH;
       delBtn.disabled = state.settings.profiles.length <= 1;
       delBtn.addEventListener('click', async () => {
         const res = await window.geoShield.deleteProfile(prof.id);
         showToast(res.message);
       });
 
-      actions.append(editBtn, delBtn);
-      card.append(top, tags, actions);
+      controls.append(editBtn, delBtn);
+      top.append(left, controls);
+
+      const tags = document.createElement('div');
+      tags.className = 'profile-tags';
+      const coloredTags: Array<[string, string]> = [];
+      if (prof.webrtcStrictMode) coloredTags.push(['Strict WebRTC', 'tag-violet']);
+      if (prof.killSwitchEnabled) coloredTags.push(['Kill Switch', 'tag-amber']);
+      if (prof.dnsIpProtectionEnabled) coloredTags.push(['DNS Shield', 'tag-blue']);
+      if (prof.blockIpv6Leak) coloredTags.push(['IPv6 Block', 'tag-sky']);
+      if (prof.localeSyncEnabled) coloredTags.push(['Locale Sync', 'tag-teal']);
+
+      for (const [label, cls] of coloredTags) {
+        const s = document.createElement('span');
+        s.className = `mini-tag ${cls}`;
+        s.textContent = label;
+        tags.appendChild(s);
+      }
+
+      card.append(top, tags);
       list.appendChild(card);
     }
   }
@@ -425,6 +485,30 @@
     for (const entry of logs.slice(0, 80)) {
       box.appendChild(createLogLine(entry));
     }
+  }
+
+  function renderUpdateUi(state: DashboardState): void {
+    const u = state.updateState;
+    byId<HTMLSpanElement>('valAppVersion').textContent = `v${u.currentVersion}`;
+    byId<HTMLSpanElement>('valUpdateMsg').textContent = u.message;
+
+    const headerPill = byId<HTMLSpanElement>('headerUpdateDot');
+    const isAvail = u.status === 'available' || u.status === 'downloading' || u.status === 'installing';
+    headerPill.classList.toggle('hidden', !isAvail);
+    headerPill.textContent = u.status === 'downloading' ? `${u.downloadProgress}%` : `v${u.latestVersion ?? ''}`;
+
+    const btnCheck = byId<HTMLButtonElement>('btnCheckUpdate');
+    const btnInstall = byId<HTMLButtonElement>('btnInstallUpdate');
+    const progWrap = byId<HTMLDivElement>('updateProgressWrap');
+    const progBar = byId<HTMLDivElement>('updateProgressBar');
+
+    btnCheck.disabled = u.status === 'checking' || u.status === 'downloading' || u.status === 'installing';
+    btnInstall.classList.toggle('hidden', u.status !== 'available');
+    btnInstall.disabled = u.status === 'downloading' || u.status === 'installing';
+
+    const showProg = u.status === 'downloading' || u.status === 'installing';
+    progWrap.classList.toggle('hidden', !showProg);
+    progBar.style.width = `${u.downloadProgress}%`;
   }
 
   function renderState(state: DashboardState): void {
@@ -472,10 +556,13 @@
       subtitle.textContent = 'Local shields active · Connect any VPN for IP privacy';
     } else {
       heading.textContent = 'Protected';
-      subtitle.textContent = 'Timezone, WebRTC, DNS & Kill Switch armed';
+      const activeProf = state.settings.profiles.find((p) => p.id === state.settings.activeProfileId);
+      subtitle.textContent = activeProf
+        ? `${activeProf.name} active · All leak shields synced`
+        : 'Timezone, WebRTC, DNS & Kill Switch armed';
     }
 
-    // Notice / Kill Switch Strip
+    // Notice / Kill Switch / Update Strip
     const alertStrip = byId<HTMLDivElement>('alertStrip');
     const alertText = byId<HTMLSpanElement>('alertText');
     const alertAction = byId<HTMLButtonElement>('btnAlertAction');
@@ -488,6 +575,11 @@
       alertStrip.className = 'notice-bar';
       alertText.textContent = 'Administrator access required for OS shields';
       alertAction.textContent = 'Run as Admin';
+      alertAction.classList.remove('hidden');
+    } else if (state.updateState.status === 'available') {
+      alertStrip.className = 'notice-bar update-info';
+      alertText.textContent = `GeoShield v${state.updateState.latestVersion} available`;
+      alertAction.textContent = 'Update Now';
       alertAction.classList.remove('hidden');
     } else if (state.settings.warnWhenVpnDisconnected && !state.vpnStatus.connected) {
       alertStrip.className = 'notice-bar';
@@ -529,15 +621,14 @@
           ? 'tz-indicator warn'
           : 'tz-indicator';
 
-    // Quick Profiles & Profiles Manager
     renderQuickProfiles(state);
     renderProfilesManager(state);
+    renderUpdateUi(state);
 
-    // 5-cell Shield Bar + Custom Hover Popover Data
-    setShieldData('pillWebRtc', 'webrtc', state.leakReport.webrtc, enabled);
-    setShieldData('pillDns', 'dns', state.leakReport.dns, enabled);
-    setShieldData('pillIpv6', 'ipv6', state.leakReport.ipv6, enabled);
-    setShieldData('pillTz', 'timezone', state.leakReport.timezone, enabled);
+    setShieldData('pillWebRtc', 'shield-webrtc', 'webrtc', state.leakReport.webrtc, enabled);
+    setShieldData('pillDns', 'shield-dns', 'dns', state.leakReport.dns, enabled);
+    setShieldData('pillIpv6', 'shield-ipv6', 'ipv6', state.leakReport.ipv6, enabled);
+    setShieldData('pillTz', 'shield-zone', 'timezone', state.leakReport.timezone, enabled);
 
     const ksStatus: LeakVectorStatus = state.killSwitchEngaged
       ? {
@@ -559,13 +650,13 @@
             summary: 'Disabled',
             details: 'Enable Kill Switch in Settings or a Profile to block internet if your VPN disconnects.'
           };
-    setShieldData('pillKillSwitch', 'killswitch', ksStatus, enabled);
+    setShieldData('pillKillSwitch', 'shield-kill', 'killswitch', ksStatus, enabled);
 
-    // Settings controls
     const privTag = byId<HTMLSpanElement>('settingsPrivBadge');
     privTag.textContent = state.isAdmin ? 'Admin' : 'Standard';
     privTag.className = state.isAdmin ? 'priv-tag' : 'priv-tag warn';
 
+    byId<HTMLInputElement>('chkAutoUpdate').checked = state.settings.autoCheckUpdates;
     byId<HTMLInputElement>('chkKillSwitch').checked = state.settings.killSwitchEnabled;
     byId<HTMLInputElement>('chkAutoMode').checked = state.settings.autoMode;
     byId<HTMLDivElement>('manualPanel').classList.toggle('hidden', state.settings.autoMode);
@@ -608,7 +699,8 @@
     byId<HTMLButtonElement>('btnManageProfiles').addEventListener('click', () => setView('profiles'));
     byId<HTMLButtonElement>('btnProfilesBack').addEventListener('click', () => setView('home'));
 
-    // Styled Shield Popover hover handlers
+    byId<HTMLSpanElement>('headerUpdateDot').addEventListener('click', () => setView('settings'));
+
     const cells = document.querySelectorAll<HTMLElement>('.shield-cell[data-shield]');
     for (const cell of cells) {
       const key = cell.dataset.shield ?? '';
@@ -616,27 +708,47 @@
       cell.addEventListener('mouseleave', () => hideShieldPopover());
     }
 
-    // Master Power Toggle
     byId<HTMLButtonElement>('btnMasterPower').addEventListener('click', async () => {
       if (!currentState || currentState.isBusy) return;
       const res = await window.geoShield.setProtection(!currentState.settings.protectionEnabled);
       showToast(res.message);
     });
 
-    // Alert bar button (Unlock Kill Switch or Elevate Admin)
     byId<HTMLButtonElement>('btnAlertAction').addEventListener('click', async () => {
       if (currentState?.killSwitchEngaged) {
         const res = await window.geoShield.unlockKillSwitch();
         showToast(res.message);
         return;
       }
-      const res = await window.geoShield.relaunchAdmin();
-      if (!res.ok) showToast(res.message);
+      if (!currentState?.isAdmin) {
+        const res = await window.geoShield.relaunchAdmin();
+        if (!res.ok) showToast(res.message);
+        return;
+      }
+      if (currentState?.updateState.status === 'available') {
+        const res = await window.geoShield.installUpdate();
+        showToast(res.message);
+      }
     });
 
     byId<HTMLButtonElement>('btnQuickRescan').addEventListener('click', async () => {
       const res = await window.geoShield.refreshAll(Boolean(currentState?.settings.protectionEnabled));
       showToast(res.message);
+    });
+
+    // Software Update buttons
+    byId<HTMLButtonElement>('btnCheckUpdate').addEventListener('click', async () => {
+      const res = await window.geoShield.checkUpdates();
+      showToast(res.message);
+    });
+
+    byId<HTMLButtonElement>('btnInstallUpdate').addEventListener('click', async () => {
+      const res = await window.geoShield.installUpdate();
+      showToast(res.message);
+    });
+
+    byId<HTMLInputElement>('chkAutoUpdate').addEventListener('change', (e) => {
+      void updateSetting({ autoCheckUpdates: (e.target as HTMLInputElement).checked });
     });
 
     // Profiles Editor Events

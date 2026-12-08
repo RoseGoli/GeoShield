@@ -18,6 +18,8 @@ export interface GeoShieldWindowApi {
   saveProfile: (profile: ProtectionProfile) => Promise<ActionResult>;
   deleteProfile: (profileId: string) => Promise<ActionResult>;
   unlockKillSwitch: () => Promise<ActionResult>;
+  checkUpdates: () => Promise<ActionResult>;
+  installUpdate: () => Promise<ActionResult>;
   restoreOriginal: () => Promise<ActionResult>;
   relaunchAdmin: () => Promise<ActionResult>;
   clearLogs: () => Promise<void>;

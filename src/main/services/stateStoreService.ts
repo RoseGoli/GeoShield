@@ -7,10 +7,15 @@ import {
   SystemStateSnapshot
 } from '../../shared/types';
 
+/**
+ * Two clean built-in profiles:
+ * 1. Max Privacy (default): Strict WebRTC block, Kill Switch, IPv6 block, DNS shield, Timezone & Locale sync.
+ * 2. Balanced: Full VPN IP sync + Kill Switch + VPN-scoped WebRTC (keeps voice/video calls working over VPN).
+ */
 export const DEFAULT_PROFILES: ProtectionProfile[] = [
   {
-    id: 'profile-auto-default',
-    name: 'Auto VPN Shield',
+    id: 'profile-max-privacy',
+    name: 'Max Privacy',
     mode: 'auto',
     location: {
       presetId: 'ch-zrh',
@@ -23,28 +28,6 @@ export const DEFAULT_PROFILES: ProtectionProfile[] = [
       locale: 'de-CH'
     },
     killSwitchEnabled: true,
-    webrtcStrictMode: false,
-    blockIpv6Leak: true,
-    localeSyncEnabled: false,
-    dnsIpProtectionEnabled: true,
-    locationSpoofingEnabled: true,
-    timezoneSpoofingEnabled: true
-  },
-  {
-    id: 'profile-max-stealth',
-    name: 'Max Privacy (Strict)',
-    mode: 'auto',
-    location: {
-      presetId: 'is-rek',
-      country: 'Iceland',
-      countryCode: 'IS',
-      city: 'Reykjavik',
-      latitude: 64.1466,
-      longitude: -21.9426,
-      ianaTimezone: 'Atlantic/Reykjavik',
-      locale: 'is-IS'
-    },
-    killSwitchEnabled: true,
     webrtcStrictMode: true,
     blockIpv6Leak: true,
     localeSyncEnabled: true,
@@ -53,9 +36,9 @@ export const DEFAULT_PROFILES: ProtectionProfile[] = [
     timezoneSpoofingEnabled: true
   },
   {
-    id: 'profile-us-ny',
-    name: 'US — New York',
-    mode: 'manual',
+    id: 'profile-balanced',
+    name: 'Balanced',
+    mode: 'auto',
     location: {
       presetId: 'us-nyc',
       country: 'United States',
@@ -80,13 +63,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   protectionEnabled: true,
   autoMode: true,
   killSwitchEnabled: true,
+  autoCheckUpdates: true,
   locationSpoofingEnabled: true,
   webrtcProtectionEnabled: true,
-  webrtcStrictMode: false,
+  webrtcStrictMode: true,
   timezoneSpoofingEnabled: true,
   dnsIpProtectionEnabled: true,
   blockIpv6Leak: true,
-  localeSyncEnabled: false,
+  localeSyncEnabled: true,
   startupWithWindows: false,
   minimizeToTray: true,
   restoreOnExit: true,
@@ -104,7 +88,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     ianaTimezone: 'Europe/Zurich',
     locale: 'de-CH'
   },
-  activeProfileId: 'profile-auto-default',
+  activeProfileId: 'profile-max-privacy',
   profiles: DEFAULT_PROFILES
 };
 
