@@ -1,0 +1,54 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GeoShield",
+  "version": "2.0.0",
+  "identifier": "com.geoshield.privacy",
+  "build": {
+    "beforeBuildCommand": "npm run build:ui",
+    "beforeDevCommand": "npm run build:ui",
+    "frontendDist": "../dist-ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "GeoShield",
+        "width": 372,
+        "height": 604,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false,
+        "transparent": false,
+        "center": true,
+        "backgroundColor": "#14171f",
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: asset: https://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../browser-companion/**/*": "browser-companion/"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": null,
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

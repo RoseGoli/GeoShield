@@ -1,20 +1,14 @@
 {
   "name": "geoshield",
-  "version": "1.3.0",
-  "description": "System-level Windows privacy, geo-spoofing, and leak protection desktop application",
-  "main": "dist/main/index.js",
+  "version": "2.0.0",
+  "description": "Ultra-light native Windows privacy, geo-spoofing, and leak protection desktop app built with Tauri v2 (Rust + WebView2)",
   "scripts": {
-    "clean": "node -e \"const fs=require('fs');fs.rmSync('dist',{recursive:true,force:true});\"",
-    "build:main": "tsc -p tsconfig.json",
-    "build:renderer": "tsc -p tsconfig.renderer.json",
-    "copy:assets": "node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('dist/renderer',{recursive:true});for(const f of ['index.html','styles.css'])fs.copyFileSync(p.join('src/renderer',f),p.join('dist/renderer',f));for(const f of ['app.js','app.js.map']){const s=p.join('dist/.renderer-tmp/renderer',f);if(fs.existsSync(s))fs.copyFileSync(s,p.join('dist/renderer',f));}const logo=p.join('assets','logo-64.png');if(fs.existsSync(logo))fs.copyFileSync(logo,p.join('dist/renderer','logo.png'));fs.rmSync('dist/.renderer-tmp',{recursive:true,force:true});\"",
-    "build": "npm run clean && npm run build:main && npm run build:renderer && npm run copy:assets",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "start": "npm run build && electron .",
-    "dev": "npm run build && electron . --dev",
-    "pack:update": "node scripts/packUpdate.js",
-    "dist:win": "npm run build && electron-builder --win portable nsis --publish never && npm run pack:update",
-    "dist:portable": "npm run build && electron-builder --win portable --publish never"
+    "clean": "node -e \"const fs=require('fs');for(const d of ['dist','dist-ui'])fs.rmSync(d,{recursive:true,force:true});\"",
+    "typecheck": "tsc -p tsconfig.renderer.json --noEmit",
+    "build:ui": "tsc -p tsconfig.renderer.json && node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('dist-ui',{recursive:true});for(const f of ['index.html','styles.css','tauri-bridge.js'])fs.copyFileSync(p.join('src/renderer',f),p.join('dist-ui',f));const js=p.join('dist/.renderer-tmp/renderer','app.js');if(fs.existsSync(js))fs.copyFileSync(js,p.join('dist-ui','app.js'));const logo=p.join('assets','logo-64.png');if(fs.existsSync(logo))fs.copyFileSync(logo,p.join('dist-ui','logo.png'));fs.rmSync('dist',{recursive:true,force:true});\"",
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
   },
   "keywords": [
     "privacy",
@@ -24,72 +18,14 @@
     "dns-leak",
     "timezone-spoof",
     "windows",
-    "electron",
-    "typescript"
+    "tauri",
+    "rust",
+    "webview2"
   ],
   "author": "GeoShield",
   "license": "MIT",
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "electron": "^45.6.1",
-    "electron-builder": "^26.18.0",
+    "@tauri-apps/cli": "^2.2.0",
     "typescript": "^7.0.2"
-  },
-  "build": {
-    "appId": "com.geoshield.privacy",
-    "productName": "GeoShield",
-    "asar": false,
-    "compression": "maximum",
-    "afterPack": "scripts/afterPack.js",
-    "electronLanguages": [
-      "en-US"
-    ],
-    "directories": {
-      "output": "release",
-      "buildResources": "assets"
-    },
-    "files": [
-      "dist/**/*",
-      "!dist/**/*.map",
-      "assets/icon.ico",
-      "assets/icon.png",
-      "assets/logo-64.png",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "browser-companion",
-        "to": "browser-companion"
-      }
-    ],
-    "win": {
-      "icon": "assets/icon.ico",
-      "target": [
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "requestedExecutionLevel": "requireAdministrator",
-      "signAndEditExecutable": true
-    },
-    "portable": {
-      "artifactName": "GeoShield-Portable.exe",
-      "requestExecutionLevel": "admin"
-    },
-    "nsis": {
-      "artifactName": "GeoShield-Setup-${version}.exe",
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
-    }
   }
 }

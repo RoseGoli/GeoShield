@@ -24,16 +24,35 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install UI dependencies
         run: npm ci
 
       - name: TypeScript typecheck
         run: npm run typecheck
 
-      - name: Build Windows executables (.exe)
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run dist:win
+      - name: Build GeoShield Tauri v2 Windows binaries
+        run: npm run build
+
+      - name: Prepare release executables
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          Copy-Item "src-tauri/target/release/geoshield.exe" "release/GeoShield-Portable.exe" -Force
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "release/GeoShield-Setup-$ver.exe" -Force
+          }
+          Get-ChildItem release | Select-Object Name, Length
 
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
@@ -42,7 +61,6 @@ jobs:
           path: |
             release/GeoShield-Portable.exe
             release/GeoShield-Setup-*.exe
-            release/geoshield-update.zip
           if-no-files-found: error
 
       - name: Attach executables to GitHub Release (on tag push)
@@ -53,5 +71,4 @@ jobs:
           files: |
             release/GeoShield-Portable.exe
             release/GeoShield-Setup-*.exe
-            release/geoshield-update.zip
           generate_release_notes: true

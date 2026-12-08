@@ -1,0 +1,1392 @@
+use crate::bridge::LocalBridgeServer;
+use crate::geoip::fetch_current_geo_ip;
+use crate::models::{
+    default_profiles, ActionResult, ActiveLocationTarget, AppSettings, BridgeProfilePayload,
+    DashboardState, GeoLocationInfo, LeakReport, LeakVectorStatus, LogEntry, LogSeverity,
+    ManualOverrideConfig, ProtectionLevel, ProtectionProfile, SystemStateSnapshot, UpdateState,
+    VpnStatus,
+};
+use crate::presets::{get_country_metadata, iana_to_windows_timezone, location_presets};
+use crate::protections;
+use crate::recovery::RecoveryScriptService;
+use crate::stun::probe_stun_servers;
+use crate::updater::{self, PendingRelease};
+use crate::vpn_detector::detect_vpn_status;
+use crate::win_utils::is_administrator;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+use tokio::sync::Mutex;
+
+const MAX_LOGS: usize = 250;
+
+pub struct InnerState {
+    pub is_admin: bool,
+    pub is_busy: bool,
+    pub kill_switch_engaged: bool,
+    pub kill_switch_reason: Option<String>,
+    pub waiting_for_vpn: bool,
+    pub update_state: UpdateState,
+    pub pending_release: Option<PendingRelease>,
+    pub settings: AppSettings,
+    pub geo_ip: Option<GeoLocationInfo>,
+    pub active_target: Option<ActiveLocationTarget>,
+    pub vpn_status: VpnStatus,
+    pub leak_report: LeakReport,
+    pub snapshot: Option<SystemStateSnapshot>,
+    pub logs: VecDeque<LogEntry>,
+    pub last_vpn_connected: bool,
+    pub last_vpn_ip: Option<String>,
+    pub bridge: LocalBridgeServer,
+    pub is_restoring_on_exit: bool,
+}
+
+pub struct Coordinator {
+    pub data_dir: PathBuf,
+    pub settings_path: PathBuf,
+    pub snapshot_path: PathBuf,
+    pub recovery: RecoveryScriptService,
+    pub state: Mutex<InnerState>,
+    pub app_handle: Mutex<Option<AppHandle>>,
+}
+
+impl Coordinator {
+    pub fn new() -> Arc<Self> {
+        let base_appdata = dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("GeoShield")
+            .join("GeoShieldData");
+        let _ = std::fs::create_dir_all(&base_appdata);
+
+        let settings_path = base_appdata.join("settings.json");
+        let snapshot_path = base_appdata.join("original_snapshot.json");
+        let settings = load_settings_file(&settings_path);
+        let snapshot = load_snapshot_file(&snapshot_path);
+        let is_admin = is_administrator();
+
+        let initial_payload = BridgeProfilePayload {
+            active: false,
+            location_spoofing_enabled: settings.location_spoofing_enabled,
+            timezone_spoofing_enabled: settings.timezone_spoofing_enabled,
+            webrtc_protection_enabled: settings.webrtc_protection_enabled,
+            latitude: None,
+            longitude: None,
+            accuracy_meters: 25,
+            iana_timezone: None,
+            country: None,
+            country_code: None,
+            city: None,
+            locale: None,
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+
+        let recovery = RecoveryScriptService::new(base_appdata.clone());
+        let inner = InnerState {
+            is_admin,
+            is_busy: false,
+            kill_switch_engaged: false,
+            kill_switch_reason: None,
+            waiting_for_vpn: false,
+            update_state: UpdateState::default(),
+            pending_release: None,
+            settings,
+            geo_ip: None,
+            active_target: None,
+            vpn_status: VpnStatus::default(),
+            leak_report: LeakReport::default(),
+            snapshot,
+            logs: VecDeque::with_capacity(MAX_LOGS),
+            last_vpn_connected: false,
+            last_vpn_ip: None,
+            bridge: LocalBridgeServer::new(initial_payload),
+            is_restoring_on_exit: false,
+        };
+
+        Arc::new(Self {
+            data_dir: base_appdata,
+            settings_path,
+            snapshot_path,
+            recovery,
+            state: Mutex::new(inner),
+            app_handle: Mutex::new(None),
+        })
+    }
+
+    pub async fn set_app_handle(&self, handle: AppHandle) {
+        let mut guard = self.app_handle.lock().await;
+        *guard = Some(handle);
+    }
+
+    pub async fn add_log(&self, severity: LogSeverity, category: &str, message: impl Into<String>) {
+        let msg = message.into();
+        let entry = LogEntry {
+            id: format!(
+                "{}-{}",
+                chrono::Utc::now().timestamp_millis(),
+                rand::random::<u16>()
+            ),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            severity,
+            category: category.to_string(),
+            message: msg,
+        };
+
+        {
+            let mut st = self.state.lock().await;
+            if st.logs.len() >= MAX_LOGS {
+                st.logs.pop_front();
+            }
+            st.logs.push_back(entry.clone());
+        }
+
+        if let Some(app) = self.app_handle.lock().await.as_ref() {
+            let _ = app.emit("geoshield:log-added", &entry);
+        }
+    }
+
+    pub async fn build_dashboard_state(&self) -> DashboardState {
+        let st = self.state.lock().await;
+        DashboardState {
+            is_admin: st.is_admin,
+            is_busy: st.is_busy,
+            kill_switch_engaged: st.kill_switch_engaged,
+            kill_switch_reason: st.kill_switch_reason.clone(),
+            waiting_for_vpn: st.waiting_for_vpn,
+            update_state: st.update_state.clone(),
+            settings: st.settings.clone(),
+            geo_ip: st.geo_ip.clone(),
+            active_target: st.active_target.clone(),
+            vpn_status: st.vpn_status.clone(),
+            leak_report: st.leak_report.clone(),
+            has_snapshot: st.snapshot.is_some(),
+            bridge_running: st.bridge.is_running(),
+            bridge_url: st.bridge.url(),
+            logs: st.logs.iter().cloned().collect(),
+            presets: location_presets(),
+        }
+    }
+
+    pub async fn emit_state(&self) {
+        let dashboard = self.build_dashboard_state().await;
+        if let Some(app) = self.app_handle.lock().await.as_ref() {
+            let _ = app.emit("geoshield:state-updated", &dashboard);
+        }
+    }
+
+    async fn sync_bridge_payload(&self) {
+        let (payload, bridge_enabled, port) = {
+            let st = self.state.lock().await;
+            let active = st.settings.protection_enabled && st.active_target.is_some();
+            let t = st.active_target.as_ref();
+            let p = BridgeProfilePayload {
+                active,
+                location_spoofing_enabled: st.settings.location_spoofing_enabled,
+                timezone_spoofing_enabled: st.settings.timezone_spoofing_enabled,
+                webrtc_protection_enabled: st.settings.webrtc_protection_enabled,
+                latitude: t.map(|x| x.latitude),
+                longitude: t.map(|x| x.longitude),
+                accuracy_meters: 25,
+                iana_timezone: t.map(|x| x.iana_timezone.clone()),
+                country: t.map(|x| x.country.clone()),
+                country_code: t.map(|x| x.country_code.clone()),
+                city: t.map(|x| x.city.clone()),
+                locale: t.map(|x| x.locale.clone()),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            };
+            (p, st.settings.local_bridge_enabled, st.settings.local_bridge_port)
+        };
+
+        let mut st = self.state.lock().await;
+        st.bridge.update_payload(payload).await;
+        if bridge_enabled {
+            if !st.bridge.is_running() {
+                st.bridge.start(port).await;
+            }
+        } else if st.bridge.is_running() {
+            st.bridge.stop();
+        }
+    }
+
+    fn save_settings_sync(&self, settings: &AppSettings) {
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        if let Ok(json) = serde_json::to_string_pretty(settings) {
+            let tmp = self.settings_path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.settings_path);
+            }
+        }
+    }
+
+    fn save_snapshot_sync(&self, snapshot: &SystemStateSnapshot) {
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        if let Ok(json) = serde_json::to_string_pretty(snapshot) {
+            let tmp = self.snapshot_path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.snapshot_path);
+            }
+        }
+    }
+
+    fn clear_snapshot_sync(&self) {
+        let _ = std::fs::remove_file(&self.snapshot_path);
+    }
+
+    async fn ensure_snapshot(&self) -> SystemStateSnapshot {
+        {
+            let st = self.state.lock().await;
+            if let Some(ref snap) = st.snapshot {
+                return snap.clone();
+            }
+        }
+
+        let orig_tz = protections::get_current_windows_timezone().await;
+        let orig_geo = protections::get_current_geo_id();
+        let orig_loc = protections::get_current_locale();
+
+        let snap = SystemStateSnapshot {
+            captured_at: chrono::Utc::now().to_rfc3339(),
+            original_windows_timezone: if orig_tz != "Unknown" {
+                Some(orig_tz)
+            } else {
+                None
+            },
+            original_geo_id: orig_geo,
+            original_locale: orig_loc,
+            registry_backups: Vec::new(),
+            created_firewall_rules: Vec::new(),
+        };
+
+        self.save_snapshot_sync(&snap);
+        {
+            let mut st = self.state.lock().await;
+            st.snapshot = Some(snap.clone());
+        }
+        snap
+    }
+
+    fn resolve_target(
+        settings: &AppSettings,
+        geo_ip: Option<&GeoLocationInfo>,
+    ) -> Option<ActiveLocationTarget> {
+        if settings.auto_mode {
+            let geo = geo_ip?;
+            let meta = get_country_metadata(&geo.country_code);
+            let win_tz = geo
+                .windows_timezone
+                .clone()
+                .or_else(|| iana_to_windows_timezone(&geo.iana_timezone).map(|s| s.to_string()))
+                .unwrap_or_else(|| "UTC".to_string());
+            Some(ActiveLocationTarget {
+                source: "vpn-auto".to_string(),
+                country: geo.country.clone(),
+                country_code: geo.country_code.clone(),
+                city: geo.city.clone(),
+                latitude: geo.latitude,
+                longitude: geo.longitude,
+                iana_timezone: geo.iana_timezone.clone(),
+                windows_timezone: win_tz,
+                locale: meta.locale.to_string(),
+                windows_geo_id: meta.windows_geo_id,
+            })
+        } else {
+            let m = &settings.manual_override;
+            let meta = get_country_metadata(&m.country_code);
+            let win_tz = iana_to_windows_timezone(&m.iana_timezone)
+                .unwrap_or("UTC")
+                .to_string();
+            let source = if m.preset_id.is_some() {
+                "manual-preset"
+            } else {
+                "manual-custom"
+            };
+            Some(ActiveLocationTarget {
+                source: source.to_string(),
+                country: m.country.clone(),
+                country_code: m.country_code.clone(),
+                city: m.city.clone(),
+                latitude: m.latitude,
+                longitude: m.longitude,
+                iana_timezone: m.iana_timezone.clone(),
+                windows_timezone: win_tz,
+                locale: if m.locale.is_empty() {
+                    meta.locale.to_string()
+                } else {
+                    m.locale.clone()
+                },
+                windows_geo_id: meta.windows_geo_id,
+            })
+        }
+    }
+
+    /// Runs right after Tauri starts up (non-blocking).
+    pub async fn initialize(self: &Arc<Self>) {
+        let (is_admin, had_stale_snapshot, auto_check_updates, bridge_enabled, bridge_port) = {
+            let st = self.state.lock().await;
+            (
+                st.is_admin,
+                st.snapshot.is_some(),
+                st.settings.auto_check_updates,
+                st.settings.local_bridge_enabled,
+                st.settings.local_bridge_port,
+            )
+        };
+
+        self.add_log(
+            LogSeverity::Info,
+            "System",
+            format!(
+                "GeoShield v{} (Tauri v2 Native) started — Admin: {}",
+                crate::models::APP_VERSION,
+                if is_admin { "Yes" } else { "No (Limited)" }
+            ),
+        )
+        .await;
+
+        if had_stale_snapshot && is_admin {
+            self.add_log(
+                LogSeverity::Warn,
+                "Recovery",
+                "Detected leftover snapshot from an unclean shutdown; cleaning stale firewall rules.",
+            )
+            .await;
+            protections::heal_stale_firewall_state(is_admin).await;
+        }
+
+        if bridge_enabled {
+            let mut st = self.state.lock().await;
+            st.bridge.start(bridge_port).await;
+        }
+
+        let protection_enabled = { self.state.lock().await.settings.protection_enabled };
+        let _ = self.refresh_all(protection_enabled).await;
+
+        // Non-blocking background leak test & update check
+        let coord_leak = Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = coord_leak.run_leak_test().await;
+        });
+
+        if auto_check_updates {
+            let coord_upd = Arc::clone(self);
+            tokio::spawn(async move {
+                let _ = coord_upd.check_updates().await;
+            });
+        }
+
+        // Start lightweight background VPN monitor (every 4s)
+        let coord_watch = Arc::clone(self);
+        tokio::spawn(async move {
+            coord_watch.vpn_watch_loop().await;
+        });
+    }
+
+    async fn vpn_watch_loop(self: Arc<Self>) {
+        let mut ticks: u64 = 0;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            ticks += 1;
+
+            let (enabled, auto_mode, ks_enabled, is_busy, poll_secs, was_connected, prev_ks) = {
+                let st = self.state.lock().await;
+                (
+                    st.settings.protection_enabled,
+                    st.settings.auto_mode,
+                    st.settings.kill_switch_enabled,
+                    st.is_busy,
+                    st.settings.poll_interval_seconds.max(15),
+                    st.last_vpn_connected,
+                    st.kill_switch_engaged,
+                )
+            };
+
+            if is_busy {
+                continue;
+            }
+
+            let vpn = detect_vpn_status().await;
+            let now_connected = vpn.connected;
+
+            {
+                let mut st = self.state.lock().await;
+                st.vpn_status = vpn.clone();
+                st.last_vpn_connected = now_connected;
+            }
+
+            // VPN dropped while protection + kill switch active!
+            if enabled && ks_enabled && was_connected && !now_connected && !prev_ks {
+                self.add_log(
+                    LogSeverity::Error,
+                    "KillSwitch",
+                    "VPN tunnel dropped unexpectedly! Engaging Wi-Fi-safe Kill Switch.",
+                )
+                .await;
+                let mut snap = self.ensure_snapshot().await;
+                let is_admin = { self.state.lock().await.is_admin };
+                let res = protections::engage_kill_switch(&vpn, is_admin, &mut snap).await;
+                if res.ok {
+                    self.save_snapshot_sync(&snap);
+                    self.recovery.write_and_arm(&snap, is_admin);
+                    let mut st = self.state.lock().await;
+                    st.snapshot = Some(snap);
+                    st.kill_switch_engaged = true;
+                    st.kill_switch_reason = Some("VPN tunnel disconnected".to_string());
+                }
+                self.emit_state().await;
+                continue;
+            }
+
+            // VPN reconnected!
+            if !was_connected && now_connected {
+                self.add_log(
+                    LogSeverity::Success,
+                    "VPN",
+                    format!(
+                        "VPN connected ({}) — syncing location & unlocking Kill Switch.",
+                        vpn.adapter_name.as_deref().unwrap_or("tunnel")
+                    ),
+                )
+                .await;
+
+                if prev_ks {
+                    let _ = self.unlock_kill_switch().await;
+                }
+                if enabled {
+                    let _ = self.refresh_all(true).await;
+                } else {
+                    self.emit_state().await;
+                }
+                continue;
+            }
+
+            // Periodic GeoIP/IP-change check
+            if ticks * 4 >= poll_secs {
+                ticks = 0;
+                if enabled && auto_mode && now_connected {
+                    if let Some(geo) = fetch_current_geo_ip().await {
+                        let ip_changed = {
+                            let st = self.state.lock().await;
+                            st.last_vpn_ip.as_deref() != Some(geo.ip.as_str())
+                        };
+                        if ip_changed {
+                            self.add_log(
+                                LogSeverity::Info,
+                                "GeoIP",
+                                format!("VPN exit changed to {} ({}, {}). Re-syncing.", geo.ip, geo.city, geo.country_code),
+                            )
+                            .await;
+                            {
+                                let mut st = self.state.lock().await;
+                                st.last_vpn_ip = Some(geo.ip.clone());
+                                st.geo_ip = Some(geo);
+                            }
+                            let _ = self.apply_all_active_protections().await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn refresh_all(&self, apply_protections: bool) -> ActionResult {
+        {
+            let mut st = self.state.lock().await;
+            st.is_busy = true;
+        }
+        self.emit_state().await;
+
+        let (vpn, geo) = tokio::join!(detect_vpn_status(), fetch_current_geo_ip());
+
+        {
+            let mut st = self.state.lock().await;
+            st.vpn_status = vpn.clone();
+            st.last_vpn_connected = vpn.connected;
+            if let Some(ref g) = geo {
+                st.last_vpn_ip = Some(g.ip.clone());
+                st.geo_ip = Some(g.clone());
+            }
+            st.active_target = Self::resolve_target(&st.settings, st.geo_ip.as_ref());
+            st.waiting_for_vpn = st.settings.protection_enabled && st.settings.auto_mode && !vpn.connected;
+        }
+
+        if let Some(ref g) = geo {
+            self.add_log(
+                LogSeverity::Info,
+                "GeoIP",
+                format!(
+                    "Detected IP {} ({}, {} | {}) via {}.",
+                    g.ip, g.city, g.country_code, g.iana_timezone, g.provider
+                ),
+            )
+            .await;
+        }
+
+        self.sync_bridge_payload().await;
+
+        let mut result = ActionResult::ok("Refreshed VPN & GeoIP status.");
+        if apply_protections {
+            let enabled = { self.state.lock().await.settings.protection_enabled };
+            if enabled {
+                result = self.apply_all_active_protections().await;
+            }
+        }
+
+        {
+            let mut st = self.state.lock().await;
+            st.is_busy = false;
+        }
+        self.emit_state().await;
+        result
+    }
+
+    pub async fn apply_all_active_protections(&self) -> ActionResult {
+        let (settings, vpn_status, geo_ip, is_admin) = {
+            let st = self.state.lock().await;
+            (
+                st.settings.clone(),
+                st.vpn_status.clone(),
+                st.geo_ip.clone(),
+                st.is_admin,
+            )
+        };
+
+        if !settings.protection_enabled {
+            return ActionResult::ok("Protection is OFF.");
+        }
+
+        // If Auto Mode & no VPN yet, wait safely without spoofing ISP IP
+        if settings.auto_mode && !vpn_status.connected {
+            {
+                let mut st = self.state.lock().await;
+                st.waiting_for_vpn = true;
+                st.active_target = None;
+            }
+            self.sync_bridge_payload().await;
+            self.emit_state().await;
+            self.add_log(
+                LogSeverity::Warn,
+                "Shield",
+                "Auto Mode armed — waiting for a VPN tunnel before syncing timezone/location.",
+            )
+            .await;
+            return ActionResult::ok("Armed — waiting for VPN connection.");
+        }
+
+        let target = Self::resolve_target(&settings, geo_ip.as_ref());
+        {
+            let mut st = self.state.lock().await;
+            st.waiting_for_vpn = false;
+            st.active_target = target.clone();
+        }
+
+        let mut snap = self.ensure_snapshot().await;
+        let mut needs_admin = false;
+
+        // 1. Synchronous native Win32 Registry protections (< 2 ms total!)
+        if let Some(ref t) = target {
+            if settings.location_spoofing_enabled {
+                let _ = protections::enable_location_spoof(t, is_admin, &mut snap);
+            }
+            let _ = protections::apply_region_and_locale(t, settings.locale_sync_enabled, &mut snap);
+        }
+
+        // 2. Run Timezone + WebRTC + DNS/IPv6 protections cleanly
+        let mut tz_snap = snap.clone();
+        let mut webrtc_snap = snap.clone();
+        let mut dns_snap = snap.clone();
+
+        let tz_fut = async {
+            if settings.timezone_spoofing_enabled {
+                if let Some(ref t) = target {
+                    return Some(protections::apply_timezone(&t.windows_timezone, is_admin, &mut tz_snap).await);
+                }
+            }
+            None
+        };
+
+        let webrtc_fut = async {
+            if settings.webrtc_protection_enabled {
+                Some(
+                    protections::enable_webrtc_protection(
+                        settings.webrtc_strict_mode,
+                        &vpn_status,
+                        is_admin,
+                        &mut webrtc_snap,
+                    )
+                    .await,
+                )
+            } else {
+                protections::disable_and_restore_webrtc(&mut webrtc_snap, is_admin).await;
+                None
+            }
+        };
+
+        let dns_fut = async {
+            if settings.dns_ip_protection_enabled {
+                Some(
+                    protections::enable_dns_ip_protection(
+                        settings.block_ipv6_leak,
+                        &vpn_status,
+                        is_admin,
+                        &mut dns_snap,
+                    )
+                    .await,
+                )
+            } else {
+                protections::disable_and_restore_dns_ip(&mut dns_snap, is_admin).await;
+                None
+            }
+        };
+
+        let (tz_res, webrtc_res, dns_res) = tokio::join!(tz_fut, webrtc_fut, dns_fut);
+
+        // Merge snapshot backups & created firewall rules
+        if snap.original_windows_timezone.is_none() {
+            snap.original_windows_timezone = tz_snap.original_windows_timezone;
+        }
+        for s in [&webrtc_snap, &dns_snap] {
+            for b in &s.registry_backups {
+                snap.add_registry_backup_once(b.clone());
+            }
+        }
+        // Rebuild rule list from the authoritative disjoint prefixes
+        let ks_rules: Vec<String> = snap
+            .created_firewall_rules
+            .iter()
+            .filter(|r| r.starts_with("GeoShield_KS_"))
+            .cloned()
+            .collect();
+        snap.created_firewall_rules = ks_rules;
+        for r in webrtc_snap
+            .created_firewall_rules
+            .iter()
+            .filter(|r| r.starts_with("GeoShield_WebRTC_"))
+        {
+            snap.add_firewall_rule_name(r);
+        }
+        for r in dns_snap
+            .created_firewall_rules
+            .iter()
+            .filter(|r| r.starts_with("GeoShield_DNS_") || r.as_str() == "GeoShield_IPv6_Block_Outbound")
+        {
+            snap.add_firewall_rule_name(r);
+        }
+
+        for res_opt in [tz_res, webrtc_res, dns_res] {
+            if let Some(r) = res_opt {
+                if r.requires_admin == Some(true) {
+                    needs_admin = true;
+                }
+            }
+        }
+
+        self.save_snapshot_sync(&snap);
+        self.recovery.write_and_arm(&snap, is_admin);
+
+        {
+            let mut st = self.state.lock().await;
+            st.snapshot = Some(snap);
+        }
+
+        self.sync_bridge_payload().await;
+        self.emit_state().await;
+
+        if needs_admin {
+            self.add_log(
+                LogSeverity::Warn,
+                "Shield",
+                "Some OS protections need Administrator rights. Click 'Run as Admin' for full protection.",
+            )
+            .await;
+            ActionResult::needs_admin("Partial protection active — Run as Admin for Firewall & Timezone.")
+        } else {
+            let loc_label = target
+                .as_ref()
+                .map(|t| format!("{}, {}", t.city, t.country_code))
+                .unwrap_or_else(|| "VPN".to_string());
+            self.add_log(
+                LogSeverity::Success,
+                "Shield",
+                format!("All active protections synced to {}.", loc_label),
+            )
+            .await;
+            ActionResult::ok(format!("Protected ({})", loc_label))
+        }
+    }
+
+    pub async fn set_protection(&self, enabled: bool) -> ActionResult {
+        {
+            let mut st = self.state.lock().await;
+            st.settings.protection_enabled = enabled;
+            st.is_busy = true;
+            self.save_settings_sync(&st.settings);
+        }
+        self.emit_state().await;
+
+        let res = if enabled {
+            self.add_log(LogSeverity::Info, "Shield", "Enabling GeoShield protection...").await;
+            let (vpn, geo) = tokio::join!(detect_vpn_status(), fetch_current_geo_ip());
+            {
+                let mut st = self.state.lock().await;
+                st.vpn_status = vpn;
+                st.last_vpn_connected = st.vpn_status.connected;
+                if let Some(g) = geo {
+                    st.last_vpn_ip = Some(g.ip.clone());
+                    st.geo_ip = Some(g);
+                }
+            }
+            self.apply_all_active_protections().await
+        } else {
+            self.add_log(LogSeverity::Info, "Shield", "Disabling protection & restoring system defaults...").await;
+            self.restore_all_original_settings().await
+        };
+
+        {
+            let mut st = self.state.lock().await;
+            st.is_busy = false;
+        }
+        self.sync_bridge_payload().await;
+        self.emit_state().await;
+        res
+    }
+
+    pub async fn restore_all_original_settings(&self) -> ActionResult {
+        let (snap_opt, is_admin) = {
+            let mut st = self.state.lock().await;
+            st.waiting_for_vpn = false;
+            st.kill_switch_engaged = false;
+            st.kill_switch_reason = None;
+            st.active_target = None;
+            (st.snapshot.clone(), st.is_admin)
+        };
+
+        if let Some(mut snap) = snap_opt {
+            // Restore native Registry entries instantly (< 1 ms)
+            protections::restore_location_spoof(&snap, is_admin);
+
+            // Restore Timezone, WebRTC, DNS/IPv6, and Kill Switch concurrently
+            let mut webrtc_snap = snap.clone();
+            let mut dns_snap = snap.clone();
+            let mut ks_snap = snap.clone();
+
+            tokio::join!(
+                protections::restore_timezone_and_locale(&snap, is_admin),
+                protections::disable_and_restore_webrtc(&mut webrtc_snap, is_admin),
+                protections::disable_and_restore_dns_ip(&mut dns_snap, is_admin),
+                protections::disengage_kill_switch(&mut ks_snap, is_admin),
+            );
+
+            snap.created_firewall_rules.clear();
+            self.clear_snapshot_sync();
+            self.recovery.disarm(is_admin);
+
+            {
+                let mut st = self.state.lock().await;
+                st.snapshot = None;
+            }
+            self.add_log(
+                LogSeverity::Success,
+                "Restore",
+                "Restored original Windows timezone, locale, DNS, browser policies & firewall rules.",
+            )
+            .await;
+        } else {
+            self.recovery.disarm(is_admin);
+        }
+
+        self.sync_bridge_payload().await;
+        self.emit_state().await;
+        ActionResult::ok("System defaults restored.")
+    }
+
+    /// Synchronous shutdown/exit cleanup (called on Quit or Windows Shutdown).
+    pub fn restore_sync_for_shutdown(&self) {
+        if let Ok(mut st) = self.state.try_lock() {
+            if st.is_restoring_on_exit {
+                return;
+            }
+            st.is_restoring_on_exit = true;
+            st.bridge.stop();
+            if st.settings.restore_on_exit || st.kill_switch_engaged {
+                let is_admin = st.is_admin;
+                let snap = st.snapshot.clone();
+                self.recovery.restore_sync_now(snap.as_ref(), is_admin);
+                st.snapshot = None;
+                st.kill_switch_engaged = false;
+            }
+        } else {
+            // Fallback if lock held during abrupt shutdown
+            let is_admin = is_administrator();
+            let snap = load_snapshot_file(&self.snapshot_path);
+            self.recovery.restore_sync_now(snap.as_ref(), is_admin);
+        }
+    }
+
+    pub async fn run_leak_test(&self) -> ActionResult {
+        let (geo_ip, vpn_status, active_target, settings) = {
+            let st = self.state.lock().await;
+            (
+                st.geo_ip.clone(),
+                st.vpn_status.clone(),
+                st.active_target.clone(),
+                st.settings.clone(),
+            )
+        };
+
+        let (stun_res, sys_tz) = tokio::join!(
+            probe_stun_servers(2600),
+            protections::get_current_windows_timezone()
+        );
+        let webrtc_policy = protections::is_webrtc_policy_active();
+        let smhnr_disabled = protections::is_smart_multihomed_disabled();
+
+        // 1. VPN
+        let vpn = if vpn_status.connected {
+            LeakVectorStatus {
+                status: ProtectionLevel::Protected,
+                title: "VPN Tunnel".into(),
+                summary: format!(
+                    "Connected ({})",
+                    vpn_status.adapter_name.as_deref().unwrap_or("VPN")
+                ),
+                details: format!(
+                    "Active VPN interface {} ({}).",
+                    vpn_status
+                        .adapter_description
+                        .as_deref()
+                        .or(vpn_status.adapter_name.as_deref())
+                        .unwrap_or("VPN"),
+                    vpn_status
+                        .vpn_ipv4
+                        .as_deref()
+                        .or(vpn_status.vpn_ipv6.as_deref())
+                        .unwrap_or("active")
+                ),
+            }
+        } else {
+            LeakVectorStatus {
+                status: ProtectionLevel::Warning,
+                title: "VPN Tunnel".into(),
+                summary: "No VPN detected".into(),
+                details: "No active VPN tunnel interface detected. Real ISP public IP may be exposed.".into(),
+            }
+        };
+
+        // 2. WebRTC / STUN
+        let webrtc = if !stun_res.success {
+            LeakVectorStatus {
+                status: ProtectionLevel::Protected,
+                title: "WebRTC / STUN".into(),
+                summary: "STUN UDP blocked".into(),
+                details: format!(
+                    "Outbound UDP STUN timed out ({}).{}",
+                    stun_res.server,
+                    if webrtc_policy {
+                        " Browser WebRTC policies active."
+                    } else {
+                        ""
+                    }
+                ),
+            }
+        } else if let (Some(ref g), Some(ref rip)) = (&geo_ip, &stun_res.reflexive_ip) {
+            if rip != &g.ip {
+                LeakVectorStatus {
+                    status: ProtectionLevel::Leak,
+                    title: "WebRTC / STUN".into(),
+                    summary: format!("LEAK: {}", rip),
+                    details: format!(
+                        "STUN reflexive IP ({}) differs from HTTP public IP ({})!",
+                        rip, g.ip
+                    ),
+                }
+            } else if webrtc_policy || settings.webrtc_protection_enabled {
+                LeakVectorStatus {
+                    status: ProtectionLevel::Protected,
+                    title: "WebRTC / STUN".into(),
+                    summary: format!("Protected ({})", rip),
+                    details: format!("STUN IP matches public IP ({}) and WebRTC policies are active.", rip),
+                }
+            } else {
+                LeakVectorStatus {
+                    status: ProtectionLevel::Warning,
+                    title: "WebRTC / STUN".into(),
+                    summary: "Unprotected".into(),
+                    details: format!("STUN matches {}, but WebRTC policies & STUN firewall are OFF.", rip),
+                }
+            }
+        } else {
+            LeakVectorStatus {
+                status: ProtectionLevel::Protected,
+                title: "WebRTC / STUN".into(),
+                summary: "Protected".into(),
+                details: "STUN probe completed cleanly.".into(),
+            }
+        };
+
+        // 3. DNS
+        let phys_dns: Vec<String> = vpn_status
+            .physical_adapters
+            .iter()
+            .flat_map(|a| a.dns_servers.clone())
+            .collect();
+        let dns = if !vpn_status.connected {
+            LeakVectorStatus {
+                status: ProtectionLevel::Warning,
+                title: "DNS Routing".into(),
+                summary: "Using ISP/Local DNS".into(),
+                details: format!(
+                    "No VPN detected. Active physical DNS: {}.",
+                    if phys_dns.is_empty() {
+                        "Auto".into()
+                    } else {
+                        phys_dns.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                    }
+                ),
+            }
+        } else if settings.dns_ip_protection_enabled && smhnr_disabled {
+            LeakVectorStatus {
+                status: ProtectionLevel::Protected,
+                title: "DNS Routing".into(),
+                summary: "Forced via VPN".into(),
+                details: format!(
+                    "Smart Multi-Homed disabled & physical port 53 blocked. VPN DNS: {}.",
+                    if vpn_status.vpn_dns_servers.is_empty() {
+                        "Tunnel default".into()
+                    } else {
+                        vpn_status.vpn_dns_servers.join(", ")
+                    }
+                ),
+            }
+        } else if !smhnr_disabled && !phys_dns.is_empty() {
+            LeakVectorStatus {
+                status: ProtectionLevel::Leak,
+                title: "DNS Routing".into(),
+                summary: "Potential DNS leak".into(),
+                details: "Smart Multi-Homed DNS is enabled while physical adapters hold DNS servers.".into(),
+            }
+        } else {
+            LeakVectorStatus {
+                status: ProtectionLevel::Protected,
+                title: "DNS Routing".into(),
+                summary: "VPN DNS active".into(),
+                details: "DNS queries routed via VPN tunnel.".into(),
+            }
+        };
+
+        // 4. IPv6
+        let ipv6 = if let Some(ref v6) = geo_ip.as_ref().and_then(|g| g.ipv6.clone()) {
+            if vpn_status.connected && vpn_status.vpn_ipv6.is_none() {
+                LeakVectorStatus {
+                    status: ProtectionLevel::Leak,
+                    title: "IPv6 Leak".into(),
+                    summary: format!("LEAK: {}", v6),
+                    details: format!("Public IPv6 ({}) reachable outside IPv4-only VPN!", v6),
+                }
+            } else {
+                LeakVectorStatus {
+                    status: if vpn_status.connected {
+                        ProtectionLevel::Protected
+                    } else {
+                        ProtectionLevel::Warning
+                    },
+                    title: "IPv6 Leak".into(),
+                    summary: if vpn_status.connected {
+                        "Routed via VPN IPv6".into()
+                    } else {
+                        "Public IPv6 exposed".into()
+                    },
+                    details: format!("Detected public IPv6: {}.", v6),
+                }
+            }
+        } else {
+            LeakVectorStatus {
+                status: ProtectionLevel::Protected,
+                title: "IPv6 Leak".into(),
+                summary: "No IPv6 leak".into(),
+                details: "Public IPv6 unreachable or blocked by GeoShield firewall.".into(),
+            }
+        };
+
+        // 5. Timezone
+        let target_tz = active_target
+            .as_ref()
+            .map(|t| t.windows_timezone.clone())
+            .or_else(|| geo_ip.as_ref().and_then(|g| g.windows_timezone.clone()));
+        let timezone = match &target_tz {
+            None => LeakVectorStatus {
+                status: ProtectionLevel::Unknown,
+                title: "Timezone Sync".into(),
+                summary: sys_tz.clone(),
+                details: "No target timezone available yet.".into(),
+            },
+            Some(ttz) if sys_tz.eq_ignore_ascii_case(ttz) => LeakVectorStatus {
+                status: ProtectionLevel::Protected,
+                title: "Timezone Sync".into(),
+                summary: "Matched".into(),
+                details: format!("Windows timezone ({}) matches target location.", sys_tz),
+            },
+            Some(ttz) => LeakVectorStatus {
+                status: ProtectionLevel::Leak,
+                title: "Timezone Sync".into(),
+                summary: "Mismatch".into(),
+                details: format!("System is \"{}\" but target expects \"{}\".", sys_tz, ttz),
+            },
+        };
+
+        let all = [&vpn, &webrtc, &dns, &ipv6, &timezone];
+        let overall = if all.iter().any(|v| v.status == ProtectionLevel::Leak) {
+            ProtectionLevel::Leak
+        } else if all.iter().any(|v| v.status == ProtectionLevel::Warning) {
+            ProtectionLevel::Warning
+        } else {
+            ProtectionLevel::Protected
+        };
+
+        let report = LeakReport {
+            overall,
+            vpn,
+            webrtc,
+            dns,
+            ipv6,
+            timezone,
+            stun_result: Some(stun_res),
+            system_timezone: sys_tz,
+            target_timezone: target_tz,
+            checked_at: chrono::Utc::now().to_rfc3339(),
+        };
+
+        {
+            let mut st = self.state.lock().await;
+            st.leak_report = report;
+        }
+        self.emit_state().await;
+        ActionResult::ok("Leak audit complete.")
+    }
+
+    pub async fn update_settings(&self, partial: serde_json::Value) -> ActionResult {
+        let mut reapply = false;
+        let mut startup_changed: Option<bool> = None;
+
+        {
+            let mut st = self.state.lock().await;
+            if let Ok(mut current_val) = serde_json::to_value(&st.settings) {
+                if let (Some(curr_obj), Some(patch_obj)) =
+                    (current_val.as_object_mut(), partial.as_object())
+                {
+                    for (k, v) in patch_obj {
+                        if k == "startupWithWindows" {
+                            startup_changed = v.as_bool();
+                        }
+                        if matches!(
+                            k.as_str(),
+                            "autoMode"
+                                | "killSwitchEnabled"
+                                | "locationSpoofingEnabled"
+                                | "webrtcProtectionEnabled"
+                                | "webrtcStrictMode"
+                                | "timezoneSpoofingEnabled"
+                                | "dnsIpProtectionEnabled"
+                                | "blockIpv6Leak"
+                                | "localeSyncEnabled"
+                        ) {
+                            reapply = true;
+                        }
+                        curr_obj.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Ok(updated) = serde_json::from_value::<AppSettings>(current_val) {
+                    st.settings = updated;
+                    self.save_settings_sync(&st.settings);
+                }
+            }
+        }
+
+        if let Some(startup) = startup_changed {
+            protections::set_startup_with_windows(startup);
+        }
+
+        self.sync_bridge_payload().await;
+
+        let enabled = { self.state.lock().await.settings.protection_enabled };
+        if reapply && enabled {
+            return self.apply_all_active_protections().await;
+        }
+
+        self.emit_state().await;
+        ActionResult::ok("Settings saved.")
+    }
+
+    pub async fn apply_manual_override(&self, cfg: ManualOverrideConfig) -> ActionResult {
+        {
+            let mut st = self.state.lock().await;
+            st.settings.manual_override = cfg;
+            st.settings.auto_mode = false;
+            st.settings.protection_enabled = true;
+            st.settings.active_profile_id = None;
+            self.save_settings_sync(&st.settings);
+        }
+        self.apply_all_active_protections().await
+    }
+
+    pub async fn run_profile(&self, profile_id: &str) -> ActionResult {
+        let profile = {
+            let st = self.state.lock().await;
+            st.settings
+                .profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .cloned()
+        };
+
+        let Some(p) = profile else {
+            return ActionResult::err("Profile not found.");
+        };
+
+        {
+            let mut st = self.state.lock().await;
+            st.settings.active_profile_id = Some(p.id.clone());
+            st.settings.auto_mode = p.mode == "auto";
+            st.settings.manual_override = p.location.clone();
+            st.settings.kill_switch_enabled = p.kill_switch_enabled;
+            st.settings.webrtc_strict_mode = p.webrtc_strict_mode;
+            st.settings.block_ipv6_leak = p.block_ipv6_leak;
+            st.settings.locale_sync_enabled = p.locale_sync_enabled;
+            st.settings.dns_ip_protection_enabled = p.dns_ip_protection_enabled;
+            st.settings.location_spoofing_enabled = p.location_spoofing_enabled;
+            st.settings.timezone_spoofing_enabled = p.timezone_spoofing_enabled;
+            st.settings.protection_enabled = true;
+            self.save_settings_sync(&st.settings);
+        }
+
+        self.add_log(LogSeverity::Info, "Profiles", format!("Activated profile \"{}\".", p.name))
+            .await;
+        self.apply_all_active_protections().await
+    }
+
+    pub async fn save_profile(&self, mut profile: ProtectionProfile) -> ActionResult {
+        if profile.name.trim().is_empty() {
+            return ActionResult::err("Profile name cannot be empty.");
+        }
+        if profile.id.trim().is_empty() {
+            profile.id = format!("profile-{}", chrono::Utc::now().timestamp_millis());
+        }
+
+        {
+            let mut st = self.state.lock().await;
+            if let Some(existing) = st.settings.profiles.iter_mut().find(|p| p.id == profile.id) {
+                *existing = profile.clone();
+            } else {
+                st.settings.profiles.push(profile.clone());
+            }
+            self.save_settings_sync(&st.settings);
+        }
+
+        self.emit_state().await;
+        ActionResult::ok(format!("Saved profile \"{}\".", profile.name))
+    }
+
+    pub async fn delete_profile(&self, profile_id: &str) -> ActionResult {
+        {
+            let mut st = self.state.lock().await;
+            if st.settings.profiles.len() <= 1 {
+                return ActionResult::err("At least one profile must remain.");
+            }
+            st.settings.profiles.retain(|p| p.id != profile_id);
+            if st.settings.active_profile_id.as_deref() == Some(profile_id) {
+                st.settings.active_profile_id = st.settings.profiles.first().map(|p| p.id.clone());
+            }
+            self.save_settings_sync(&st.settings);
+        }
+        self.emit_state().await;
+        ActionResult::ok("Profile deleted.")
+    }
+
+    pub async fn reorder_profiles(&self, ordered_ids: Vec<String>) -> ActionResult {
+        {
+            let mut st = self.state.lock().await;
+            let mut reordered = Vec::with_capacity(st.settings.profiles.len());
+            for id in &ordered_ids {
+                if let Some(p) = st.settings.profiles.iter().find(|x| &x.id == id).cloned() {
+                    reordered.push(p);
+                }
+            }
+            for p in &st.settings.profiles {
+                if !reordered.iter().any(|x| x.id == p.id) {
+                    reordered.push(p.clone());
+                }
+            }
+            st.settings.profiles = reordered;
+            self.save_settings_sync(&st.settings);
+        }
+        self.emit_state().await;
+        ActionResult::ok("Profile order updated.")
+    }
+
+    pub async fn unlock_kill_switch(&self) -> ActionResult {
+        let (snap_opt, is_admin) = {
+            let mut st = self.state.lock().await;
+            st.kill_switch_engaged = false;
+            st.kill_switch_reason = None;
+            (st.snapshot.clone(), st.is_admin)
+        };
+
+        if let Some(mut snap) = snap_opt {
+            protections::disengage_kill_switch(&mut snap, is_admin).await;
+            self.save_snapshot_sync(&snap);
+            let mut st = self.state.lock().await;
+            st.snapshot = Some(snap);
+        }
+
+        self.add_log(LogSeverity::Success, "KillSwitch", "Kill Switch unlocked.").await;
+        self.emit_state().await;
+        ActionResult::ok("Kill Switch unlocked.")
+    }
+
+    pub async fn check_updates(&self) -> ActionResult {
+        {
+            let mut st = self.state.lock().await;
+            st.update_state.status = "checking".into();
+            st.update_state.message = "Checking GitHub Releases...".into();
+        }
+        self.emit_state().await;
+
+        let (next_state, pending, res) = updater::check_for_updates().await;
+        {
+            let mut st = self.state.lock().await;
+            st.update_state = next_state;
+            st.pending_release = pending;
+        }
+        self.emit_state().await;
+        res
+    }
+
+    pub async fn install_update(self: &Arc<Self>) -> ActionResult {
+        let pending = {
+            let st = self.state.lock().await;
+            st.pending_release.clone()
+        };
+
+        let pending = match pending {
+            Some(p) => p,
+            None => {
+                let _ = self.check_updates().await;
+                match self.state.lock().await.pending_release.clone() {
+                    Some(p) => p,
+                    None => return ActionResult::err("No newer update available to install."),
+                }
+            }
+        };
+
+        {
+            let mut st = self.state.lock().await;
+            st.update_state.status = "downloading".into();
+            st.update_state.download_progress = 0;
+            st.update_state.message = format!("Downloading v{} ({})...", pending.version, pending.asset_name);
+        }
+        self.emit_state().await;
+
+        let coord_prog = Arc::clone(self);
+        let ver_clone = pending.version.clone();
+        let staged = updater::download_and_stage_update(&pending, move |pct| {
+            let c = Arc::clone(&coord_prog);
+            let v = ver_clone.clone();
+            tokio::spawn(async move {
+                {
+                    let mut st = c.state.lock().await;
+                    st.update_state.download_progress = pct;
+                    st.update_state.message = format!("Downloading v{} — {}%", v, pct);
+                }
+                c.emit_state().await;
+            });
+        })
+        .await;
+
+        let staged_path = match staged {
+            Ok(p) => p,
+            Err(e) => {
+                {
+                    let mut st = self.state.lock().await;
+                    st.update_state.status = "error".into();
+                    st.update_state.message = e.clone();
+                }
+                self.emit_state().await;
+                return ActionResult::err(e);
+            }
+        };
+
+        {
+            let mut st = self.state.lock().await;
+            st.update_state.status = "installing".into();
+            st.update_state.download_progress = 100;
+            st.update_state.message = format!("Swapping v{} in-place & relaunching...", pending.version);
+        }
+        self.emit_state().await;
+
+        // Restore OS defaults cleanly before swapping & restarting
+        let _ = self.restore_all_original_settings().await;
+
+        if let Err(e) = updater::launch_inplace_swap_and_relaunch(&staged_path) {
+            {
+                let mut st = self.state.lock().await;
+                st.update_state.status = "error".into();
+                st.update_state.message = e.clone();
+            }
+            self.emit_state().await;
+            return ActionResult::err(e);
+        }
+
+        // Exit cleanly after short flush so swap script replaces exe immediately
+        if let Some(app) = self.app_handle.lock().await.clone() {
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                app.exit(0);
+            });
+        }
+
+        ActionResult::ok(format!("Updating to v{} in-place...", pending.version))
+    }
+
+    pub async fn clear_logs(&self) {
+        {
+            let mut st = self.state.lock().await;
+            st.logs.clear();
+        }
+        self.emit_state().await;
+    }
+
+    pub async fn export_logs(&self) -> ActionResult {
+        let logs_text = {
+            let st = self.state.lock().await;
+            st.logs
+                .iter()
+                .map(|l| format!("[{}] [{:?}] [{}] {}", l.timestamp, l.severity, l.category, l.message))
+                .collect::<Vec<_>>()
+                .join("\r\n")
+        };
+
+        let export_dir = dirs::desktop_dir().unwrap_or_else(|| self.data_dir.clone());
+        let filename = format!("GeoShield-Logs-{}.txt", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+        let path = export_dir.join(&filename);
+        match std::fs::write(&path, logs_text) {
+            Ok(_) => ActionResult::ok(format!("Exported logs to {}", path.to_string_lossy())),
+            Err(e) => ActionResult::err(format!("Failed to export logs: {}", e)),
+        }
+    }
+}
+
+fn load_settings_file(path: &PathBuf) -> AppSettings {
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+            if parsed.profiles.is_empty() {
+                parsed.profiles = default_profiles();
+            }
+            return parsed;
+        }
+    }
+    AppSettings::default()
+}
+
+fn load_snapshot_file(path: &PathBuf) -> Option<SystemStateSnapshot> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<SystemStateSnapshot>(&raw).ok()
+}

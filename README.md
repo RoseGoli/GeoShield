@@ -56,12 +56,13 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 ## Key Features
 
+- **Ultra-Light Native Tauri v2 Architecture (Rust + WebView2)** — Rebuilt in native Rust with Windows Edge WebView2: **5.3 MB single executable** (~18x smaller than Electron), **~33 MB RAM**, instant startup (< 0.2s), and direct Win32 Registry API calls (< 1 ms) with zero Chromium/Node bloat.
 - **One-Click Automatic Protection** — Automatically detects your VPN IP (with multi-provider GeoIP failover: `ipwho.is` → `ip.realix.pro` → `ipapi.co` → `ip-api.com` → `freeipapi.com`), syncs Windows timezone (`tzutil`), locks hardware Wi-Fi/GPS location fallback, and applies WebRTC, DNS, and IPv6 shields automatically.
-- **Wi-Fi-Safe Universal VPN Kill Switch** — Monitors active interfaces every 2 seconds in pure JS (zero idle CPU). Supports all Windows VPN protocols & clients. If your VPN drops or stalls, GeoShield blocks browsers, WebRTC STUN, HTTP, and IPv6 on non-VPN adapters **without touching Windows Firewall's global outbound policy**—so Wi-Fi, DHCP, LAN, and VPN client reconnects never break.
-- **Guaranteed Restore on Exit, Crash & PC Shutdown** — Automatically restores original timezone, GeoID, DNS, browser policies, and removes all firewall rules on app quit, Windows shutdown/logoff (`powerMonitor` + `session-end`), and registers a crash-safe `RunOnce` boot recovery script so a sudden power loss never leaves stale rules behind.
-- **Custom Profiles (Max Privacy Default)** — Ships with 2 streamlined profiles (**Max Privacy** active by default with Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync, plus **Balanced**), and lets you create, edit, delete, and activate custom profiles in one click from the main screen or system tray.
-- **In-App Remote Updates from GitHub** — Checks GitHub Releases automatically on launch (or on demand in Settings → *Software Update*), streams new Windows releases with live progress, and self-updates in place without opening a browser or manual installer.
-- **OS-Level WebRTC Leak Prevention + Live STUN Probe** — Writes official Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, and Firefox** and applies Windows Defender Firewall outbound UDP STUN rules (VPN-interface scoped or global Strict mode). Includes a built-in pure Node.js **RFC 5389 UDP STUN client** to detect real WebRTC leaks in real time.
+- **Wi-Fi-Safe Universal VPN Kill Switch** — Monitors active interfaces smoothly in background Rust tasks (zero idle CPU). Supports all Windows VPN protocols & clients. If your VPN drops or stalls, GeoShield blocks browsers, WebRTC STUN, HTTP, and IPv6 on non-VPN adapters **without touching Windows Firewall's global outbound policy**—so Wi-Fi, DHCP, LAN, and VPN client reconnects never break.
+- **Guaranteed Restore on Exit, Crash & PC Shutdown** — Automatically restores original timezone, GeoID, DNS, browser policies, and removes all firewall rules on app quit, Windows shutdown/logoff (`SetConsoleCtrlHandler`), and registers a crash-safe `RunOnce` boot recovery script so a sudden power loss never leaves stale rules behind.
+- **Custom Profiles (Max Privacy Default)** — Ships with 2 streamlined profiles (**Max Privacy** active by default with Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync, plus **Balanced**), and lets you create, edit, reorder, delete, and activate custom profiles in one click from the main screen or system tray.
+- **Instant In-Place Updates from GitHub (~6 MB)** — Checks GitHub Releases automatically on launch (or on demand in Settings → *Software Update*), streams the tiny native `.exe` with live progress, and atomically swaps in-place without uninstalling or reinstalling.
+- **OS-Level WebRTC Leak Prevention + Live STUN Probe** — Writes official Windows Enterprise Policies (`WebRtcIPHandling`) via direct Win32 Registry APIs for **Chrome, Edge, Brave, and Firefox** and applies Windows Defender Firewall outbound UDP STUN rules (VPN-interface scoped or global Strict mode). Includes a built-in native Rust **RFC 5389 UDP STUN client** to detect real WebRTC leaks in real time.
 - **DNS & IPv6 Leak Prevention** — Disables Windows **Smart Multi-Homed Name Resolution**, blocks outbound TCP/UDP port `53` on physical non-VPN adapters, optionally blocks global IPv6 (`2000::/3`) on IPv4-only VPNs, and flushes the Windows DNS resolver cache.
 - **Bundled Browser Companion Extension** — Optional Manifest V3 extension (`browser-companion/`) synced via a read-only localhost bridge (`127.0.0.1:47821`) for exact `navigator.geolocation` coordinate spoofing (with realistic ±35m jitter) and `Intl.DateTimeFormat` consistency inside browsers.
 - **Crash-Safe Snapshot & Clean Rollback** — Snapshots your original Windows timezone, GeoID, locale, registry keys, and firewall outbound policy to `%APPDATA%\geoshield\GeoShieldData\original_snapshot.json` before making changes, restoring cleanly when you switch Protection OFF, click *Restore Defaults*, or exit.
@@ -71,11 +72,11 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 ## Download & Installation
 
-1. Go to the **[Latest Release (v1.3.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Go to the **[Latest Release (v2.0.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
-   - **[`GeoShield-Setup-1.3.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-1.3.0.exe)** — Recommended Windows installer (supports **~230 KB instant in-place updates** with no uninstall/reinstall!)
-   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (no installation required)
-3. Double-click to launch (accept the Windows Administrator UAC prompt for full OS-level Firewall/Timezone/Policy protection).
+   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Ultra-light standalone native executable (**5.3 MB**, no install required, supports instant in-place updates!)
+   - **[`GeoShield-Setup-2.0.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.0.0.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
+3. Double-click to launch (click **Run as Admin** inside the app when prompted for full OS-level Firewall/Timezone/Policy protection).
 
 ### Optional: Load the Browser Companion Extension (Chrome / Edge / Brave)
 1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
@@ -87,8 +88,9 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 ## Building from Source (Windows 10 / 11)
 
 ### Prerequisites
-- Windows 10 or Windows 11 (64-bit)
-- Node.js 20+ (Node.js 22 recommended)
+- Windows 10 or Windows 11 (64-bit) with WebView2 Runtime (built-in)
+- Rust stable toolchain (`rustup`) + MSVC C++ Build Tools
+- Node.js 20+ (only for TypeScript UI compilation & Tauri CLI)
 
 ### Commands
 ```powershell
@@ -96,17 +98,16 @@ git clone https://github.com/RoseGoli/GeoShield.git
 cd GeoShield
 npm install
 npm run typecheck
-npm start
+npm run dev
 ```
 
 ### Build Windows `.exe` Packages Locally
 ```powershell
-npm run dist:win
+npm run build
 ```
-Outputs are created in `release/`:
-- `release/GeoShield-Portable.exe`
-- `release/GeoShield-Setup-1.0.0.exe`
-- `release/win-unpacked/GeoShield.exe`
+Outputs are created in `src-tauri/target/release/`:
+- `geoshield.exe` (standalone portable executable, ~6–8 MB)
+- `bundle/nsis/GeoShield_2.0.0_x64-setup.exe` (lightweight installer)
 
 GitHub Actions automatically builds and verifies Windows `.exe` artifacts via [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml).
 

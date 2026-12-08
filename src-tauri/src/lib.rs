@@ -1,0 +1,378 @@
+mod bridge;
+mod coordinator;
+mod geoip;
+mod models;
+mod presets;
+mod protections;
+mod recovery;
+mod stun;
+mod updater;
+mod vpn_detector;
+mod win_utils;
+
+use coordinator::Coordinator;
+use models::{ActionResult, DashboardState, ManualOverrideConfig, ProtectionProfile};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+
+static GLOBAL_COORDINATOR: OnceLock<Arc<Coordinator>> = OnceLock::new();
+
+#[cfg(windows)]
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{
+        CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+    };
+    if matches!(
+        ctrl_type,
+        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT
+    ) {
+        if let Some(coord) = GLOBAL_COORDINATOR.get() {
+            coord.restore_sync_for_shutdown();
+        }
+    }
+    0
+}
+
+#[cfg(windows)]
+fn register_windows_shutdown_handler() {
+    unsafe {
+        windows_sys::Win32::System::Console::SetConsoleCtrlHandler(
+            Some(console_ctrl_handler),
+            1,
+        );
+    }
+}
+
+// ============================================================================
+// Tauri v2 Commands (Exact 1:1 Parity with Renderer `window.geoShield` API)
+// ============================================================================
+
+#[tauri::command]
+async fn get_state(coord: State<'_, Arc<Coordinator>>) -> Result<DashboardState, String> {
+    Ok(coord.build_dashboard_state().await)
+}
+
+#[tauri::command]
+async fn set_protection(
+    coord: State<'_, Arc<Coordinator>>,
+    enabled: bool,
+) -> Result<ActionResult, String> {
+    Ok(coord.set_protection(enabled).await)
+}
+
+#[tauri::command]
+async fn refresh_all(
+    coord: State<'_, Arc<Coordinator>>,
+    apply_protections: Option<bool>,
+) -> Result<ActionResult, String> {
+    Ok(coord.refresh_all(apply_protections.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+async fn run_leak_test(coord: State<'_, Arc<Coordinator>>) -> Result<ActionResult, String> {
+    Ok(coord.run_leak_test().await)
+}
+
+#[tauri::command]
+async fn update_settings(
+    coord: State<'_, Arc<Coordinator>>,
+    partial: serde_json::Value,
+) -> Result<ActionResult, String> {
+    Ok(coord.update_settings(partial).await)
+}
+
+#[tauri::command]
+async fn apply_manual_override(
+    coord: State<'_, Arc<Coordinator>>,
+    override_cfg: ManualOverrideConfig,
+) -> Result<ActionResult, String> {
+    Ok(coord.apply_manual_override(override_cfg).await)
+}
+
+#[tauri::command]
+async fn run_profile(
+    coord: State<'_, Arc<Coordinator>>,
+    profile_id: String,
+) -> Result<ActionResult, String> {
+    Ok(coord.run_profile(&profile_id).await)
+}
+
+#[tauri::command]
+async fn save_profile(
+    coord: State<'_, Arc<Coordinator>>,
+    profile: ProtectionProfile,
+) -> Result<ActionResult, String> {
+    Ok(coord.save_profile(profile).await)
+}
+
+#[tauri::command]
+async fn delete_profile(
+    coord: State<'_, Arc<Coordinator>>,
+    profile_id: String,
+) -> Result<ActionResult, String> {
+    Ok(coord.delete_profile(&profile_id).await)
+}
+
+#[tauri::command]
+async fn reorder_profiles(
+    coord: State<'_, Arc<Coordinator>>,
+    ordered_ids: Vec<String>,
+) -> Result<ActionResult, String> {
+    Ok(coord.reorder_profiles(ordered_ids).await)
+}
+
+#[tauri::command]
+async fn unlock_kill_switch(coord: State<'_, Arc<Coordinator>>) -> Result<ActionResult, String> {
+    Ok(coord.unlock_kill_switch().await)
+}
+
+#[tauri::command]
+async fn check_updates(coord: State<'_, Arc<Coordinator>>) -> Result<ActionResult, String> {
+    Ok(coord.check_updates().await)
+}
+
+#[tauri::command]
+async fn install_update(coord: State<'_, Arc<Coordinator>>) -> Result<ActionResult, String> {
+    Ok(coord.inner().install_update().await)
+}
+
+#[tauri::command]
+async fn restore_original(coord: State<'_, Arc<Coordinator>>) -> Result<ActionResult, String> {
+    Ok(coord.restore_all_original_settings().await)
+}
+
+#[tauri::command]
+async fn relaunch_admin(
+    app: AppHandle,
+    coord: State<'_, Arc<Coordinator>>,
+) -> Result<ActionResult, String> {
+    if win_utils::is_administrator() {
+        return Ok(ActionResult::ok("Already running as Administrator."));
+    }
+    coord.restore_sync_for_shutdown();
+    match win_utils::relaunch_as_admin() {
+        Ok(_) => {
+            app.exit(0);
+            Ok(ActionResult::ok("Relaunching as Administrator..."))
+        }
+        Err(e) => Ok(ActionResult::err(e)),
+    }
+}
+
+#[tauri::command]
+async fn clear_logs(coord: State<'_, Arc<Coordinator>>) -> Result<(), String> {
+    coord.clear_logs().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_logs(coord: State<'_, Arc<Coordinator>>) -> Result<ActionResult, String> {
+    Ok(coord.export_logs().await)
+}
+
+#[tauri::command]
+async fn open_companion_folder(app: AppHandle) -> Result<ActionResult, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("browser-companion"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("browser-companion"));
+            candidates.push(dir.join("resources").join("browser-companion"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("browser-companion"));
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("browser-companion"));
+        }
+    }
+
+    for c in candidates {
+        if c.exists() {
+            return match win_utils::open_folder(&c) {
+                Ok(_) => Ok(ActionResult::ok("Opened Browser Companion folder.")),
+                Err(e) => Ok(ActionResult::err(e)),
+            };
+        }
+    }
+
+    Ok(ActionResult::err(
+        "Browser companion folder not found next to GeoShield executable.",
+    ))
+}
+
+#[tauri::command]
+async fn window_minimize(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.minimize();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn window_close(
+    app: AppHandle,
+    coord: State<'_, Arc<Coordinator>>,
+) -> Result<(), String> {
+    let minimize_to_tray = { coord.state.lock().await.settings.minimize_to_tray };
+    if minimize_to_tray {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.hide();
+        }
+    } else {
+        let _ = coord.restore_all_original_settings().await;
+        app.exit(0);
+    }
+    Ok(())
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn setup_tray(app: &AppHandle, coord: Arc<Coordinator>) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Show GeoShield", true, None::<&str>)?;
+    let toggle_item = MenuItem::with_id(app, "toggle", "Toggle Protection", true, None::<&str>)?;
+    let leak_item = MenuItem::with_id(app, "leak", "Run Leak Test", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit (Restore Defaults)", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &toggle_item, &leak_item, &sep, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("geoshield-tray")
+        .menu(&menu)
+        .tooltip("GeoShield — Privacy & VPN Shield")
+        .show_menu_on_left_click(false);
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    let coord_menu = Arc::clone(&coord);
+    builder
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "toggle" => {
+                let c = Arc::clone(&coord_menu);
+                tauri::async_runtime::spawn(async move {
+                    let enabled = { c.state.lock().await.settings.protection_enabled };
+                    let _ = c.set_protection(!enabled).await;
+                });
+            }
+            "leak" => {
+                show_main_window(app);
+                let c = Arc::clone(&coord_menu);
+                tauri::async_runtime::spawn(async move {
+                    let _ = c.run_leak_test().await;
+                });
+            }
+            "quit" => {
+                coord_menu.restore_sync_for_shutdown();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    if win.is_visible().unwrap_or(false) {
+                        let _ = win.hide();
+                    } else {
+                        show_main_window(app);
+                    }
+                }
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+pub fn run() {
+    if !win_utils::acquire_single_instance_mutex() {
+        return;
+    }
+
+    let coord = Coordinator::new();
+    let _ = GLOBAL_COORDINATOR.set(Arc::clone(&coord));
+
+    #[cfg(windows)]
+    register_windows_shutdown_handler();
+
+    let coord_setup = Arc::clone(&coord);
+    let coord_exit = Arc::clone(&coord);
+
+    let app = tauri::Builder::default()
+        .manage(coord)
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            set_protection,
+            refresh_all,
+            run_leak_test,
+            update_settings,
+            apply_manual_override,
+            run_profile,
+            save_profile,
+            delete_profile,
+            reorder_profiles,
+            unlock_kill_switch,
+            check_updates,
+            install_update,
+            restore_original,
+            relaunch_admin,
+            clear_logs,
+            export_logs,
+            open_companion_folder,
+            window_minimize,
+            window_close
+        ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if let Some(coord) = GLOBAL_COORDINATOR.get() {
+                    let minimize_to_tray = coord
+                        .state
+                        .try_lock()
+                        .map(|s| s.settings.minimize_to_tray)
+                        .unwrap_or(true);
+                    if minimize_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        coord.restore_sync_for_shutdown();
+                    }
+                }
+            }
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let _ = setup_tray(&handle, Arc::clone(&coord_setup));
+            let c = Arc::clone(&coord_setup);
+            tauri::async_runtime::spawn(async move {
+                c.set_app_handle(handle).await;
+                c.initialize().await;
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Failed to build GeoShield Tauri application");
+
+    app.run(move |_app_handle, event| {
+        if let RunEvent::Exit = event {
+            coord_exit.restore_sync_for_shutdown();
+        }
+    });
+}

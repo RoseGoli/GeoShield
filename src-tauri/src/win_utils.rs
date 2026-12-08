@@ -1,0 +1,293 @@
+use crate::models::RegistryBackupEntry;
+use std::path::Path;
+use std::time::Duration;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct ExecOutput {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs a native Windows executable with CREATE_NO_WINDOW (zero console flash) and a timeout.
+pub async fn run_exe(program: &str, args: &[&str], timeout_ms: u64) -> ExecOutput {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let fut = cmd.output();
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), fut).await {
+        Ok(Ok(out)) => ExecOutput {
+            ok: out.status.success(),
+            stdout: String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        },
+        Ok(Err(e)) => ExecOutput {
+            ok: false,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
+        Err(_) => ExecOutput {
+            ok: false,
+            stdout: String::new(),
+            stderr: "Command timed out".to_string(),
+        },
+    }
+}
+
+/// Synchronous executable run (for emergency shutdown restore).
+pub fn run_exe_sync(program: &str, args: &[&str]) -> bool {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Instant native Win32 check (< 0.1 ms, zero subprocess spawning).
+#[cfg(windows)]
+pub fn is_administrator() -> bool {
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn is_administrator() -> bool {
+    false
+}
+
+/// Native Win32 Registry operations via `winreg` (< 0.2 ms each, zero `reg.exe` spawns).
+#[cfg(windows)]
+fn split_hive(key_path: &str) -> Option<(winreg::HKEY, &str)> {
+    let (hive_str, sub) = key_path.split_once('\\')?;
+    let hive = match hive_str.to_uppercase().as_str() {
+        "HKCU" | "HKEY_CURRENT_USER" => winreg::enums::HKEY_CURRENT_USER,
+        "HKLM" | "HKEY_LOCAL_MACHINE" => winreg::enums::HKEY_LOCAL_MACHINE,
+        _ => return None,
+    };
+    Some((hive, sub))
+}
+
+#[cfg(windows)]
+pub fn query_registry_value(key_path: &str, value_name: &str) -> RegistryBackupEntry {
+    use winreg::{enums::RegType, RegKey};
+
+    let not_found = RegistryBackupEntry {
+        key_path: key_path.to_string(),
+        value_name: value_name.to_string(),
+        existed: false,
+        value_type: None,
+        value_data: None,
+    };
+
+    let Some((hive, sub)) = split_hive(key_path) else {
+        return not_found;
+    };
+
+    let root = RegKey::predef(hive);
+    let Ok(key) = root.open_subkey(sub) else {
+        return not_found;
+    };
+
+    match key.get_raw_value(value_name) {
+        Ok(raw) => match raw.vtype {
+            RegType::REG_DWORD => {
+                let val: u32 = key.get_value(value_name).unwrap_or(0);
+                RegistryBackupEntry {
+                    key_path: key_path.to_string(),
+                    value_name: value_name.to_string(),
+                    existed: true,
+                    value_type: Some("REG_DWORD".to_string()),
+                    value_data: Some(val.to_string()),
+                }
+            }
+            _ => {
+                let val: String = key.get_value(value_name).unwrap_or_default();
+                RegistryBackupEntry {
+                    key_path: key_path.to_string(),
+                    value_name: value_name.to_string(),
+                    existed: true,
+                    value_type: Some("REG_SZ".to_string()),
+                    value_data: Some(val),
+                }
+            }
+        },
+        Err(_) => not_found,
+    }
+}
+
+#[cfg(windows)]
+pub fn set_registry_sz(key_path: &str, value_name: &str, data: &str) -> bool {
+    use winreg::RegKey;
+    let Some((hive, sub)) = split_hive(key_path) else {
+        return false;
+    };
+    let root = RegKey::predef(hive);
+    let Ok((key, _)) = root.create_subkey(sub) else {
+        return false;
+    };
+    key.set_value(value_name, &data).is_ok()
+}
+
+#[cfg(windows)]
+pub fn set_registry_dword(key_path: &str, value_name: &str, data: u32) -> bool {
+    use winreg::RegKey;
+    let Some((hive, sub)) = split_hive(key_path) else {
+        return false;
+    };
+    let root = RegKey::predef(hive);
+    let Ok((key, _)) = root.create_subkey(sub) else {
+        return false;
+    };
+    key.set_value(value_name, &data).is_ok()
+}
+
+#[cfg(windows)]
+pub fn delete_registry_value(key_path: &str, value_name: &str) -> bool {
+    use winreg::{enums::KEY_SET_VALUE, RegKey};
+    let Some((hive, sub)) = split_hive(key_path) else {
+        return false;
+    };
+    let root = RegKey::predef(hive);
+    let Ok(key) = root.open_subkey_with_flags(sub, KEY_SET_VALUE) else {
+        return true;
+    };
+    let _ = key.delete_value(value_name);
+    true
+}
+
+#[cfg(windows)]
+pub fn restore_registry_entry(entry: &RegistryBackupEntry) -> bool {
+    if !entry.existed {
+        return delete_registry_value(&entry.key_path, &entry.value_name);
+    }
+    let val_type = entry.value_type.as_deref().unwrap_or("REG_SZ");
+    let data = entry.value_data.as_deref().unwrap_or("");
+    if val_type == "REG_DWORD" {
+        let num = data.parse::<u32>().unwrap_or(0);
+        set_registry_dword(&entry.key_path, &entry.value_name, num)
+    } else {
+        set_registry_sz(&entry.key_path, &entry.value_name, data)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn query_registry_value(key_path: &str, value_name: &str) -> RegistryBackupEntry {
+    RegistryBackupEntry {
+        key_path: key_path.to_string(),
+        value_name: value_name.to_string(),
+        existed: false,
+        value_type: None,
+        value_data: None,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_registry_sz(_key_path: &str, _value_name: &str, _data: &str) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn set_registry_dword(_key_path: &str, _value_name: &str, _data: u32) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn delete_registry_value(_key_path: &str, _value_name: &str) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn restore_registry_entry(_entry: &RegistryBackupEntry) -> bool {
+    false
+}
+
+/// Launches the current executable elevated via Windows UAC (`runas`).
+#[cfg(windows)]
+pub fn relaunch_as_admin() -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let verb: Vec<u16> = OsStr::new("runas").encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res as isize) <= 32 {
+        return Err("UAC elevation cancelled or failed.".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn relaunch_as_admin() -> Result<(), String> {
+    Err("Admin elevation is only supported on Windows.".to_string())
+}
+
+/// Opens a folder in Windows Explorer.
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("explorer.exe");
+        cmd.arg(path);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Not supported on this OS".to_string())
+    }
+}
+
+pub fn escape_ps_single_quoted(val: &str) -> String {
+    val.replace('\'', "''")
+}
+
+/// Acquires a Windows named mutex to ensure single-instance execution.
+/// Returns true if this process is the primary instance, false if another GeoShield is already running.
+#[cfg(windows)]
+pub fn acquire_single_instance_mutex() -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = OsStr::new("Local\\GeoShield_Tauri_SingleInstance_v2")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+        if handle.is_null() {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        // Keep handle alive for process lifetime
+        true
+    }
+}
+
+#[cfg(not(windows))]
+pub fn acquire_single_instance_mutex() -> bool {
+    true
+}

@@ -1,0 +1,177 @@
+use crate::models::StunProbeResult;
+use rand::RngCore;
+use std::net::Ipv4Addr;
+use std::time::{Duration, Instant};
+use tokio::net::UdpSocket;
+
+const STUN_MAGIC_COOKIE: u32 = 0x2112_a442;
+const STUN_BINDING_REQUEST: u16 = 0x0001;
+const STUN_BINDING_SUCCESS: u16 = 0x0101;
+const ATTR_MAPPED_ADDRESS: u16 = 0x0001;
+const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
+
+const DEFAULT_STUN_SERVERS: &[(&str, u16)] = &[
+    ("stun.l.google.com", 19302),
+    ("stun.cloudflare.com", 3478),
+    ("stun1.l.google.com", 19302),
+];
+
+fn parse_stun_response(buf: &[u8], expected_tx: &[u8; 12]) -> Option<(String, u16)> {
+    if buf.len() < 20 {
+        return None;
+    }
+    let msg_type = u16::from_be_bytes([buf[0], buf[1]]);
+    let msg_len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+    let cookie = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if msg_type != STUN_BINDING_SUCCESS || cookie != STUN_MAGIC_COOKIE {
+        return None;
+    }
+    if &buf[8..20] != expected_tx {
+        return None;
+    }
+
+    let mut offset = 20;
+    let end = buf.len().min(20 + msg_len);
+    while offset + 4 <= end {
+        let attr_type = u16::from_be_bytes([buf[offset], buf[offset + 1]]);
+        let attr_len = u16::from_be_bytes([buf[offset + 2], buf[offset + 3]]) as usize;
+        let val_off = offset + 4;
+        if val_off + attr_len > end {
+            break;
+        }
+
+        if attr_type == ATTR_XOR_MAPPED_ADDRESS && attr_len >= 8 {
+            let family = buf[val_off + 1];
+            if family == 0x01 {
+                let x_port =
+                    u16::from_be_bytes([buf[val_off + 2], buf[val_off + 3]]) ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
+                let x_addr = u32::from_be_bytes([
+                    buf[val_off + 4],
+                    buf[val_off + 5],
+                    buf[val_off + 6],
+                    buf[val_off + 7],
+                ]) ^ STUN_MAGIC_COOKIE;
+                let ip = Ipv4Addr::from(x_addr).to_string();
+                return Some((ip, x_port));
+            }
+        } else if attr_type == ATTR_MAPPED_ADDRESS && attr_len >= 8 {
+            let family = buf[val_off + 1];
+            if family == 0x01 {
+                let port = u16::from_be_bytes([buf[val_off + 2], buf[val_off + 3]]);
+                let ip = Ipv4Addr::new(
+                    buf[val_off + 4],
+                    buf[val_off + 5],
+                    buf[val_off + 6],
+                    buf[val_off + 7],
+                )
+                .to_string();
+                return Some((ip, port));
+            }
+        }
+
+        let pad = (4 - (attr_len % 4)) % 4;
+        offset = val_off + attr_len + pad;
+    }
+    None
+}
+
+async fn probe_single(host: &str, port: u16, timeout_ms: u64) -> StunProbeResult {
+    let server = format!("{}:{}", host, port);
+    let start = Instant::now();
+
+    let sock = match UdpSocket::bind("0.0.0.0:0").await {
+        Ok(s) => s,
+        Err(e) => {
+            return StunProbeResult {
+                success: false,
+                server,
+                reflexive_ip: None,
+                reflexive_port: None,
+                latency_ms: start.elapsed().as_millis() as u64,
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    let mut tx_id = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut tx_id);
+
+    let mut packet = [0u8; 20];
+    packet[0..2].copy_from_slice(&STUN_BINDING_REQUEST.to_be_bytes());
+    packet[2..4].copy_from_slice(&0u16.to_be_bytes());
+    packet[4..8].copy_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+    packet[8..20].copy_from_slice(&tx_id);
+
+    let target = format!("{}:{}", host, port);
+    if let Err(e) = tokio::time::timeout(Duration::from_millis(timeout_ms), sock.send_to(&packet, &target)).await {
+        return StunProbeResult {
+            success: false,
+            server,
+            reflexive_ip: None,
+            reflexive_port: None,
+            latency_ms: start.elapsed().as_millis() as u64,
+            error: Some(format!("STUN send timed out: {}", e)),
+        };
+    }
+
+    let mut buf = [0u8; 512];
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), sock.recv_from(&mut buf)).await {
+        Ok(Ok((len, _))) => {
+            if let Some((ip, port)) = parse_stun_response(&buf[..len], &tx_id) {
+                StunProbeResult {
+                    success: true,
+                    server,
+                    reflexive_ip: Some(ip),
+                    reflexive_port: Some(port),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    error: None,
+                }
+            } else {
+                StunProbeResult {
+                    success: false,
+                    server,
+                    reflexive_ip: None,
+                    reflexive_port: None,
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    error: Some("Invalid STUN response packet".to_string()),
+                }
+            }
+        }
+        Ok(Err(e)) => StunProbeResult {
+            success: false,
+            server,
+            reflexive_ip: None,
+            reflexive_port: None,
+            latency_ms: start.elapsed().as_millis() as u64,
+            error: Some(e.to_string()),
+        },
+        Err(_) => StunProbeResult {
+            success: false,
+            server,
+            reflexive_ip: None,
+            reflexive_port: None,
+            latency_ms: start.elapsed().as_millis() as u64,
+            error: Some("STUN UDP timed out (blocked or unreachable)".to_string()),
+        },
+    }
+}
+
+pub async fn probe_stun_servers(timeout_ms: u64) -> StunProbeResult {
+    let mut last = StunProbeResult {
+        success: false,
+        server: "stun.l.google.com:19302".to_string(),
+        reflexive_ip: None,
+        reflexive_port: None,
+        latency_ms: 0,
+        error: Some("No STUN server responded".to_string()),
+    };
+
+    for (host, port) in DEFAULT_STUN_SERVERS {
+        let res = probe_single(host, *port, timeout_ms).await;
+        if res.success {
+            return res;
+        }
+        last = res;
+    }
+    last
+}

@@ -1,0 +1,633 @@
+use crate::models::{ActionResult, ActiveLocationTarget, SystemStateSnapshot, VpnStatus};
+use crate::win_utils::{
+    delete_registry_value, query_registry_value, restore_registry_entry, run_exe,
+    set_registry_dword, set_registry_sz,
+};
+use futures_util::future::join_all;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+
+// Registry paths
+const GEO_NATION_KEY: &str = "HKCU\\Control Panel\\International\\Geo";
+const INTL_KEY: &str = "HKCU\\Control Panel\\International";
+const LOCATION_CONSENT_HKLM: &str =
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location";
+const LOCATION_CONSENT_HKCU: &str =
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location";
+const GEOSHIELD_LOCATION_HKCU: &str = "HKCU\\Software\\GeoShield\\ActiveLocation";
+const CHROMIUM_POLICY_KEYS: &[&str] = &[
+    "HKLM\\SOFTWARE\\Policies\\Google\\Chrome",
+    "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+];
+const FIREFOX_PREF_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox\\Preferences";
+const DNS_CLIENT_POLICY_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient";
+const STARTUP_RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+const STUN_UDP_PORTS: &str = "3478,3479,5349,19302-19309";
+const WEBRTC_RULE_PREFIX: &str = "GeoShield_WebRTC_";
+const DNS_RULE_PREFIX: &str = "GeoShield_DNS_";
+const IPV6_RULE_NAME: &str = "GeoShield_IPv6_Block_Outbound";
+const KS_RULE_PREFIX: &str = "GeoShield_KS_";
+const PUBLIC_IPV4_RANGES: &str =
+    "1.0.0.0-9.255.255.255,11.0.0.0-126.255.255.255,128.0.0.0-169.253.255.255,169.255.0.0-172.15.255.255,172.32.0.0-192.167.255.255,192.169.0.0-223.255.255.255";
+
+// ============================================================================
+// Timezone, GeoID & Locale (Native Registry + tzutil.exe)
+// ============================================================================
+
+pub async fn get_current_windows_timezone() -> String {
+    let res = run_exe("tzutil.exe", &["/g"], 3000).await;
+    if res.ok && !res.stdout.is_empty() {
+        res.stdout
+    } else {
+        "Unknown".to_string()
+    }
+}
+
+pub fn get_current_geo_id() -> Option<i32> {
+    let entry = query_registry_value(GEO_NATION_KEY, "Nation");
+    entry.value_data.and_then(|s| s.trim().parse::<i32>().ok())
+}
+
+pub fn get_current_locale() -> Option<String> {
+    let entry = query_registry_value(INTL_KEY, "LocaleName");
+    entry.value_data.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub async fn apply_timezone(
+    target_win_tz: &str,
+    is_admin: bool,
+    snapshot: &mut SystemStateSnapshot,
+) -> ActionResult {
+    let current = get_current_windows_timezone().await;
+    if snapshot.original_windows_timezone.is_none() && current != "Unknown" {
+        snapshot.original_windows_timezone = Some(current.clone());
+    }
+    if current.eq_ignore_ascii_case(target_win_tz) {
+        return ActionResult::ok(format!("Timezone already {}.", target_win_tz));
+    }
+    if !is_admin {
+        return ActionResult::needs_admin("Administrator privileges required to change Windows timezone.");
+    }
+    if !target_win_tz
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || " .-+()/".contains(c))
+    {
+        return ActionResult::err(format!("Unsupported timezone ID: {}", target_win_tz));
+    }
+    let res = run_exe("tzutil.exe", &["/s", target_win_tz], 3000).await;
+    if res.ok {
+        ActionResult::ok(format!("Timezone changed to {}.", target_win_tz))
+    } else {
+        ActionResult::err(format!("tzutil failed: {}", res.stderr))
+    }
+}
+
+pub fn apply_region_and_locale(
+    target: &ActiveLocationTarget,
+    sync_locale: bool,
+    snapshot: &mut SystemStateSnapshot,
+) -> ActionResult {
+    if snapshot.original_geo_id.is_none() {
+        snapshot.original_geo_id = get_current_geo_id();
+    }
+    if snapshot.original_locale.is_none() {
+        snapshot.original_locale = get_current_locale();
+    }
+
+    if target.windows_geo_id > 0 {
+        set_registry_sz(GEO_NATION_KEY, "Nation", &target.windows_geo_id.to_string());
+        set_registry_sz(GEO_NATION_KEY, "Name", &target.country_code.to_uppercase());
+    }
+
+    if sync_locale
+        && target.locale.contains('-')
+        && target.locale.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        set_registry_sz(INTL_KEY, "LocaleName", &target.locale);
+    }
+
+    ActionResult::ok(format!("Region updated to {}.", target.country))
+}
+
+pub async fn restore_timezone_and_locale(snapshot: &SystemStateSnapshot, is_admin: bool) {
+    if let Some(geo_id) = snapshot.original_geo_id {
+        set_registry_sz(GEO_NATION_KEY, "Nation", &geo_id.to_string());
+    }
+    if let Some(ref loc) = snapshot.original_locale {
+        set_registry_sz(INTL_KEY, "LocaleName", loc);
+    }
+    if is_admin {
+        if let Some(ref orig_tz) = snapshot.original_windows_timezone {
+            let current = get_current_windows_timezone().await;
+            if !current.eq_ignore_ascii_case(orig_tz) {
+                let _ = run_exe("tzutil.exe", &["/s", orig_tz], 3000).await;
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Location Spoofing (Native Registry — < 1 ms!)
+// ============================================================================
+
+pub fn enable_location_spoof(
+    target: &ActiveLocationTarget,
+    is_admin: bool,
+    snapshot: &mut SystemStateSnapshot,
+) -> ActionResult {
+    let user_backup = query_registry_value(LOCATION_CONSENT_HKCU, "Value");
+    snapshot.add_registry_backup_once(user_backup);
+    if is_admin {
+        let machine_backup = query_registry_value(LOCATION_CONSENT_HKLM, "Value");
+        snapshot.add_registry_backup_once(machine_backup);
+    }
+
+    set_registry_sz(LOCATION_CONSENT_HKCU, "Value", "Deny");
+    if is_admin {
+        set_registry_sz(LOCATION_CONSENT_HKLM, "Value", "Deny");
+    }
+
+    set_registry_sz(GEOSHIELD_LOCATION_HKCU, "City", &target.city);
+    set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Country", &target.country);
+    set_registry_sz(GEOSHIELD_LOCATION_HKCU, "CountryCode", &target.country_code);
+    set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Latitude", &target.latitude.to_string());
+    set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Longitude", &target.longitude.to_string());
+    set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Timezone", &target.iana_timezone);
+
+    ActionResult::ok(format!("Location spoofed to {}, {}.", target.city, target.country_code))
+}
+
+pub fn restore_location_spoof(snapshot: &SystemStateSnapshot, is_admin: bool) {
+    for entry in &snapshot.registry_backups {
+        if entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_HKCU)
+            || (is_admin && entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_HKLM))
+        {
+            restore_registry_entry(entry);
+        }
+    }
+}
+
+// ============================================================================
+// WebRTC Protection (Native Registry + parallel netsh.exe)
+// ============================================================================
+
+pub fn is_webrtc_policy_active() -> bool {
+    query_registry_value(CHROMIUM_POLICY_KEYS[0], "WebRtcIPHandling").existed
+        || query_registry_value(CHROMIUM_POLICY_KEYS[1], "WebRtcIPHandling").existed
+}
+
+pub async fn remove_firewall_rules_matching(
+    snapshot: &mut SystemStateSnapshot,
+    predicate: impl Fn(&str) -> bool,
+) {
+    let to_remove: Vec<String> = snapshot
+        .created_firewall_rules
+        .iter()
+        .filter(|r| predicate(r))
+        .cloned()
+        .collect();
+
+    if !to_remove.is_empty() {
+        let futs = to_remove.iter().map(|name| {
+            let arg = format!("name={}", name);
+            async move {
+                let _ = run_exe(
+                    "netsh.exe",
+                    &["advfirewall", "firewall", "delete", "rule", &arg],
+                    4000,
+                )
+                .await;
+            }
+        });
+        join_all(futs).await;
+    }
+
+    snapshot.created_firewall_rules.retain(|r| !predicate(r));
+}
+
+pub async fn enable_webrtc_protection(
+    strict_mode: bool,
+    vpn_status: &VpnStatus,
+    is_admin: bool,
+    snapshot: &mut SystemStateSnapshot,
+) -> ActionResult {
+    if !is_admin {
+        return ActionResult::needs_admin("Run as Administrator to enable OS-level WebRTC protection.");
+    }
+
+    let policy_val = if strict_mode {
+        "disable_non_proxied_udp"
+    } else {
+        "default_public_interface_only"
+    };
+
+    for key in CHROMIUM_POLICY_KEYS {
+        let backup = query_registry_value(key, "WebRtcIPHandling");
+        snapshot.add_registry_backup_once(backup);
+        set_registry_sz(key, "WebRtcIPHandling", policy_val);
+    }
+
+    for pref in [
+        "media.peerconnection.ice.default_address_only",
+        "media.peerconnection.ice.no_host",
+    ] {
+        let backup = query_registry_value(FIREFOX_PREF_KEY, pref);
+        snapshot.add_registry_backup_once(backup);
+        set_registry_dword(FIREFOX_PREF_KEY, pref, 1);
+    }
+
+    remove_firewall_rules_matching(snapshot, |r| r.starts_with(WEBRTC_RULE_PREFIX)).await;
+
+    if strict_mode || !vpn_status.connected {
+        let rule_name = format!("{}Block_STUN_Global", WEBRTC_RULE_PREFIX);
+        let name_arg = format!("name={}", rule_name);
+        let port_arg = format!("remoteport={}", STUN_UDP_PORTS);
+        let res = run_exe(
+            "netsh.exe",
+            &[
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &name_arg,
+                "dir=out",
+                "action=block",
+                "protocol=UDP",
+                &port_arg,
+                "profile=any",
+                "enable=yes",
+            ],
+            4000,
+        )
+        .await;
+        if res.ok {
+            snapshot.add_firewall_rule_name(&rule_name);
+        }
+    } else {
+        let mut specs: Vec<(String, String)> = Vec::new();
+        for adapter in &vpn_status.physical_adapters {
+            for ip in &adapter.ipv4_addresses {
+                if ip.parse::<Ipv4Addr>().is_ok() {
+                    let rule_name =
+                        format!("{}Block_STUN_Physical_{}", WEBRTC_RULE_PREFIX, ip.replace('.', "_"));
+                    specs.push((rule_name, ip.clone()));
+                }
+            }
+        }
+        let futs = specs.into_iter().map(|(rule_name, ip)| async move {
+            let name_arg = format!("name={}", rule_name);
+            let local_arg = format!("localip={}", ip);
+            let port_arg = format!("remoteport={}", STUN_UDP_PORTS);
+            let res = run_exe(
+                "netsh.exe",
+                &[
+                    "advfirewall",
+                    "firewall",
+                    "add",
+                    "rule",
+                    &name_arg,
+                    "dir=out",
+                    "action=block",
+                    "protocol=UDP",
+                    &local_arg,
+                    &port_arg,
+                    "profile=any",
+                    "enable=yes",
+                ],
+                4000,
+            )
+            .await;
+            if res.ok {
+                Some(rule_name)
+            } else {
+                None
+            }
+        });
+        for added in join_all(futs).await.into_iter().flatten() {
+            snapshot.add_firewall_rule_name(&added);
+        }
+    }
+
+    ActionResult::ok(format!("WebRTC protection enabled ({}).", policy_val))
+}
+
+pub async fn disable_and_restore_webrtc(snapshot: &mut SystemStateSnapshot, is_admin: bool) {
+    if !is_admin {
+        return;
+    }
+    for entry in &snapshot.registry_backups {
+        let is_target = CHROMIUM_POLICY_KEYS
+            .iter()
+            .any(|k| entry.key_path.eq_ignore_ascii_case(k))
+            || entry.key_path.eq_ignore_ascii_case(FIREFOX_PREF_KEY);
+        if is_target {
+            restore_registry_entry(entry);
+        }
+    }
+    remove_firewall_rules_matching(snapshot, |r| r.starts_with(WEBRTC_RULE_PREFIX)).await;
+}
+
+// ============================================================================
+// DNS & IPv6 Leak Protection
+// ============================================================================
+
+pub fn is_smart_multihomed_disabled() -> bool {
+    let e = query_registry_value(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution");
+    e.existed && e.value_data.as_deref() == Some("1")
+}
+
+pub async fn enable_dns_ip_protection(
+    block_ipv6_leak: bool,
+    vpn_status: &VpnStatus,
+    is_admin: bool,
+    snapshot: &mut SystemStateSnapshot,
+) -> ActionResult {
+    if !is_admin {
+        return ActionResult::needs_admin("Run as Administrator to enable OS-level DNS & IPv6 protection.");
+    }
+
+    let backup = query_registry_value(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution");
+    snapshot.add_registry_backup_once(backup);
+    set_registry_dword(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution", 1);
+
+    remove_firewall_rules_matching(snapshot, |r| {
+        r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
+    })
+    .await;
+
+    let mut rules: Vec<(String, Vec<String>)> = Vec::new();
+    if vpn_status.connected {
+        for adapter in &vpn_status.physical_adapters {
+            for ip in &adapter.ipv4_addresses {
+                if ip.parse::<Ipv4Addr>().is_err() {
+                    continue;
+                }
+                for proto in ["UDP", "TCP"] {
+                    let rule_name =
+                        format!("{}Block_{}_{}", DNS_RULE_PREFIX, proto, ip.replace('.', "_"));
+                    rules.push((
+                        rule_name.clone(),
+                        vec![
+                            "advfirewall".into(),
+                            "firewall".into(),
+                            "add".into(),
+                            "rule".into(),
+                            format!("name={}", rule_name),
+                            "dir=out".into(),
+                            "action=block".into(),
+                            format!("protocol={}", proto),
+                            format!("localip={}", ip),
+                            "remoteport=53".into(),
+                            "profile=any".into(),
+                            "enable=yes".into(),
+                        ],
+                    ));
+                }
+            }
+        }
+    }
+
+    if block_ipv6_leak && (!vpn_status.connected || vpn_status.vpn_ipv6.is_none()) {
+        rules.push((
+            IPV6_RULE_NAME.to_string(),
+            vec![
+                "advfirewall".into(),
+                "firewall".into(),
+                "add".into(),
+                "rule".into(),
+                format!("name={}", IPV6_RULE_NAME),
+                "dir=out".into(),
+                "action=block".into(),
+                "protocol=any".into(),
+                "remoteip=2000::/3".into(),
+                "profile=any".into(),
+                "enable=yes".into(),
+            ],
+        ));
+    }
+
+    let futs = rules.into_iter().map(|(rule_name, args)| async move {
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let res = run_exe("netsh.exe", &arg_refs, 4000).await;
+        if res.ok {
+            Some(rule_name)
+        } else {
+            None
+        }
+    });
+
+    let (added_rules, _) = tokio::join!(join_all(futs), run_exe("ipconfig.exe", &["/flushdns"], 3000));
+    for r in added_rules.into_iter().flatten() {
+        snapshot.add_firewall_rule_name(&r);
+    }
+
+    ActionResult::ok("DNS & IPv6 leak protection applied.")
+}
+
+pub async fn disable_and_restore_dns_ip(snapshot: &mut SystemStateSnapshot, is_admin: bool) {
+    if !is_admin {
+        return;
+    }
+    for entry in &snapshot.registry_backups {
+        if entry.key_path.eq_ignore_ascii_case(DNS_CLIENT_POLICY_KEY) {
+            restore_registry_entry(entry);
+        }
+    }
+    tokio::join!(
+        remove_firewall_rules_matching(snapshot, |r| {
+            r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
+        }),
+        run_exe("ipconfig.exe", &["/flushdns"], 3000)
+    );
+}
+
+// ============================================================================
+// Wi-Fi-Safe Kill Switch (NEVER modifies DefaultOutboundAction!)
+// ============================================================================
+
+fn discover_installed_browsers() -> Vec<String> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".to_string());
+    let pf86 =
+        std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| "C:\\Program Files (x86)".to_string());
+
+    let candidates = [
+        PathBuf::from(&pf).join("Google\\Chrome\\Application\\chrome.exe"),
+        PathBuf::from(&pf86).join("Google\\Chrome\\Application\\chrome.exe"),
+        PathBuf::from(&local).join("Google\\Chrome\\Application\\chrome.exe"),
+        PathBuf::from(&pf).join("Microsoft\\Edge\\Application\\msedge.exe"),
+        PathBuf::from(&pf86).join("Microsoft\\Edge\\Application\\msedge.exe"),
+        PathBuf::from(&pf).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+        PathBuf::from(&local).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+        PathBuf::from(&pf).join("Mozilla Firefox\\firefox.exe"),
+        PathBuf::from(&pf86).join("Mozilla Firefox\\firefox.exe"),
+        PathBuf::from(&local).join("Programs\\Opera\\opera.exe"),
+        PathBuf::from(&local).join("Programs\\Opera GX\\opera.exe"),
+        PathBuf::from(&local).join("Vivaldi\\Application\\vivaldi.exe"),
+        PathBuf::from(&pf).join("Vivaldi\\Application\\vivaldi.exe"),
+        PathBuf::from(&local).join("Chromium\\Application\\chrome.exe"),
+        PathBuf::from(&pf).join("LibreWolf\\librewolf.exe"),
+        PathBuf::from(&pf).join("Waterfox\\waterfox.exe"),
+    ];
+
+    candidates
+        .into_iter()
+        .filter(|p| p.exists())
+        .map(|p| p.to_string_lossy().to_string())
+        .collect()
+}
+
+/// Only called if a leftover snapshot indicates an unclean previous shutdown.
+pub async fn heal_stale_firewall_state(is_admin: bool) {
+    if !is_admin {
+        return;
+    }
+    let _ = run_exe(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "$ErrorActionPreference='SilentlyContinue'; Get-NetFirewallRule -DisplayName 'GeoShield_KS_*' | Remove-NetFirewallRule; Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow",
+        ],
+        8000,
+    )
+    .await;
+}
+
+pub async fn engage_kill_switch(
+    vpn_status: &VpnStatus,
+    is_admin: bool,
+    snapshot: &mut SystemStateSnapshot,
+) -> ActionResult {
+    if !is_admin {
+        return ActionResult::needs_admin("Administrator privileges required for Kill Switch.");
+    }
+
+    remove_firewall_rules_matching(snapshot, |r| r.starts_with(KS_RULE_PREFIX)).await;
+
+    let browsers = discover_installed_browsers();
+    let mut rules: Vec<(String, Vec<String>)> = Vec::new();
+
+    for (idx, exe_path) in browsers.iter().enumerate() {
+        let rule_name = format!("{}Block_Browser_{}", KS_RULE_PREFIX, idx + 1);
+        rules.push((
+            rule_name.clone(),
+            vec![
+                "advfirewall".into(),
+                "firewall".into(),
+                "add".into(),
+                "rule".into(),
+                format!("name={}", rule_name),
+                "dir=out".into(),
+                "action=block".into(),
+                format!("program={}", exe_path),
+                format!("remoteip={},2000::/3", PUBLIC_IPV4_RANGES),
+                "profile=any".into(),
+                "enable=yes".into(),
+            ],
+        ));
+    }
+
+    for adapter in &vpn_status.physical_adapters {
+        for ip in &adapter.ipv4_addresses {
+            if ip.parse::<Ipv4Addr>().is_err() {
+                continue;
+            }
+            let safe_ip = ip.replace('.', "_");
+            for (suffix, proto, ports) in [
+                ("Block_STUN", "UDP", STUN_UDP_PORTS),
+                ("Block_HTTP", "TCP", "80,8080"),
+            ] {
+                let rule_name = format!("{}{}_{}", KS_RULE_PREFIX, suffix, safe_ip);
+                rules.push((
+                    rule_name.clone(),
+                    vec![
+                        "advfirewall".into(),
+                        "firewall".into(),
+                        "add".into(),
+                        "rule".into(),
+                        format!("name={}", rule_name),
+                        "dir=out".into(),
+                        "action=block".into(),
+                        format!("protocol={}", proto),
+                        format!("localip={}", ip),
+                        format!("remoteip={}", PUBLIC_IPV4_RANGES),
+                        format!("remoteport={}", ports),
+                        "profile=any".into(),
+                        "enable=yes".into(),
+                    ],
+                ));
+            }
+        }
+    }
+
+    let v6_rule = format!("{}Block_IPv6", KS_RULE_PREFIX);
+    rules.push((
+        v6_rule.clone(),
+        vec![
+            "advfirewall".into(),
+            "firewall".into(),
+            "add".into(),
+            "rule".into(),
+            format!("name={}", v6_rule),
+            "dir=out".into(),
+            "action=block".into(),
+            "protocol=any".into(),
+            "remoteip=2000::/3".into(),
+            "profile=any".into(),
+            "enable=yes".into(),
+        ],
+    ));
+
+    let futs = rules.into_iter().map(|(rule_name, args)| async move {
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let res = run_exe("netsh.exe", &arg_refs, 4000).await;
+        if res.ok {
+            Some(rule_name)
+        } else {
+            None
+        }
+    });
+
+    for added in join_all(futs).await.into_iter().flatten() {
+        snapshot.add_firewall_rule_name(&added);
+    }
+
+    ActionResult::ok(format!(
+        "Kill Switch active — blocked {} browser(s), STUN, HTTP & IPv6 while preserving Wi-Fi.",
+        browsers.len()
+    ))
+}
+
+pub async fn disengage_kill_switch(snapshot: &mut SystemStateSnapshot, is_admin: bool) {
+    if !is_admin {
+        return;
+    }
+    if snapshot
+        .created_firewall_rules
+        .iter()
+        .any(|r| r.starts_with(KS_RULE_PREFIX))
+    {
+        remove_firewall_rules_matching(snapshot, |r| r.starts_with(KS_RULE_PREFIX)).await;
+    }
+}
+
+// ============================================================================
+// Startup with Windows (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
+// ============================================================================
+
+pub fn set_startup_with_windows(enabled: bool) {
+    if enabled {
+        if let Ok(exe) = std::env::current_exe() {
+            let cmd = format!("\"{}\"", exe.to_string_lossy());
+            set_registry_sz(STARTUP_RUN_KEY, "GeoShield", &cmd);
+        }
+    } else {
+        delete_registry_value(STARTUP_RUN_KEY, "GeoShield");
+    }
+}
