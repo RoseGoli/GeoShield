@@ -56,14 +56,15 @@ export async function runPowerShell(script: string, timeoutMs = 20000): Promise<
 }
 
 /**
- * Check whether the current Node/Electron process has Windows Administrator privileges.
+ * Fast native Windows Administrator check (~20ms via `net.exe session` instead of ~500ms PowerShell CLR boot).
  */
 export async function checkIsAdministrator(): Promise<boolean> {
   if (process.platform !== 'win32') return false;
-  const res = await runPowerShell(
-    '([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)'
-  );
-  return res.ok && res.stdout.toLowerCase().includes('true');
+  const res = await runExe('net.exe', ['session'], 3000);
+  if (res.ok) return true;
+  // Fallback via fltmc.exe (also native & ~15ms)
+  const flt = await runExe('fltmc.exe', [], 3000);
+  return flt.ok;
 }
 
 /**

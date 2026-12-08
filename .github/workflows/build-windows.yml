@@ -42,6 +42,7 @@ jobs:
           path: |
             release/GeoShield-Portable.exe
             release/GeoShield-Setup-*.exe
+            release/geoshield-update.zip
           if-no-files-found: error
 
       - name: Attach executables to GitHub Release (on tag push)
@@ -52,4 +53,5 @@ jobs:
           files: |
             release/GeoShield-Portable.exe
             release/GeoShield-Setup-*.exe
+            release/geoshield-update.zip
           generate_release_notes: true

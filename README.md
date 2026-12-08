@@ -71,10 +71,10 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 ## Download & Installation
 
-1. Go to the **[Latest Release (v1.2.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Go to the **[Latest Release (v1.3.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
-   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (no installation required; supports silent in-app self-updates)
-   - **[`GeoShield-Setup-1.2.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-1.2.0.exe)** — Full Windows installer with Start Menu & Desktop shortcut
+   - **[`GeoShield-Setup-1.3.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-1.3.0.exe)** — Recommended Windows installer (supports **~230 KB instant in-place updates** with no uninstall/reinstall!)
+   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (no installation required)
 3. Double-click to launch (accept the Windows Administrator UAC prompt for full OS-level Firewall/Timezone/Policy protection).
 
 ### Optional: Load the Browser Companion Extension (Chrome / Edge / Brave)

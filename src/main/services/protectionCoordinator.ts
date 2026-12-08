@@ -153,9 +153,10 @@ export class ProtectionCoordinator {
       `GeoShield started (${this.isAdmin ? 'Administrator' : 'Standard User'}).`
     );
 
-    // Startup safety heal: guarantees Windows Firewall DefaultOutboundAction is Allow
-    // and clears any stale Kill Switch rules left by an unexpected crash or legacy version.
-    await this.killSwitchService.healStaleFirewallState(this.isAdmin);
+    // Startup safety heal ONLY if a previous snapshot remained from an unclean shutdown
+    if (this.snapshot) {
+      await this.killSwitchService.healStaleFirewallState(this.isAdmin);
+    }
 
     if (this.settings.localBridgeEnabled) {
       await this.bridgeServer.start(this.settings.localBridgePort);
@@ -379,17 +380,22 @@ export class ProtectionCoordinator {
 
   private async ensureSnapshot(): Promise<SystemStateSnapshot> {
     if (!this.snapshot) {
+      const [tz, geoId, locale] = await Promise.all([
+        this.tzLocaleService.getCurrentWindowsTimezone(),
+        this.tzLocaleService.getCurrentGeoId(),
+        this.tzLocaleService.getCurrentLocale()
+      ]);
       this.snapshot = {
         capturedAt: new Date().toISOString(),
-        originalWindowsTimezone: await this.tzLocaleService.getCurrentWindowsTimezone(),
-        originalGeoId: await this.tzLocaleService.getCurrentGeoId(),
-        originalLocale: await this.tzLocaleService.getCurrentLocale(),
+        originalWindowsTimezone: tz,
+        originalGeoId: geoId,
+        originalLocale: locale,
         registryBackups: [],
         createdFirewallRules: [],
         dnsModifiedAdapters: []
       };
       await this.store.saveSnapshot(this.snapshot);
-      this.logger.info('Snapshot', 'Captured original OS state snapshot for safe rollback.');
+      this.logger.info('Snapshot', 'Captured original OS state snapshot.');
     }
     return this.snapshot;
   }
@@ -398,7 +404,11 @@ export class ProtectionCoordinator {
     this.isBusy = true;
     this.emitState();
     try {
-      this.vpnStatus = await this.vpnDetector.detectVpnStatus();
+      const [vpn, fetched] = await Promise.all([
+        this.vpnDetector.detectVpnStatus(),
+        this.killSwitchService.isEngaged() ? Promise.resolve(null) : this.geoIpService.fetchCurrentGeoIp()
+      ]);
+      this.vpnStatus = vpn;
       if (this.vpnStatus.vpnProcessPaths.length > 0) {
         this.killSwitchService.rememberVpnPrograms(this.vpnStatus.vpnProcessPaths);
       }
@@ -414,12 +424,9 @@ export class ProtectionCoordinator {
         }
       }
 
-      if (!this.killSwitchService.isEngaged()) {
-        const fetched = await this.geoIpService.fetchCurrentGeoIp();
-        if (fetched) {
-          this.geoIp = fetched;
-          this.lastKnownIp = fetched.ip;
-        }
+      if (fetched) {
+        this.geoIp = fetched;
+        this.lastKnownIp = fetched.ip;
       }
 
       if (applyProtections && this.settings.protectionEnabled) {
@@ -752,42 +759,56 @@ export class ProtectionCoordinator {
     let requiresAdmin = false;
     const messages: string[] = [];
 
+    // Run all active protection modules concurrently for instant toggling
+    const tasks: Promise<void>[] = [];
+
     if (this.settings.timezoneSpoofingEnabled && target) {
-      const tzRes = await this.tzLocaleService.applyTimezone(target.windowsTimezone, this.isAdmin, snapshot);
-      if (tzRes.requiresAdmin) requiresAdmin = true;
-      messages.push(tzRes.message);
+      tasks.push(
+        this.tzLocaleService.applyTimezone(target.windowsTimezone, this.isAdmin, snapshot).then((r) => {
+          if (r.requiresAdmin) requiresAdmin = true;
+          messages.push(r.message);
+        })
+      );
     }
 
     if (this.settings.locationSpoofingEnabled && target) {
-      const locRes = await this.locationService.enable(target, this.isAdmin, snapshot);
-      await this.tzLocaleService.applyRegionAndLocale(target, this.settings.localeSyncEnabled, snapshot);
-      messages.push(locRes.message);
+      tasks.push(
+        Promise.all([
+          this.locationService.enable(target, this.isAdmin, snapshot),
+          this.tzLocaleService.applyRegionAndLocale(target, this.settings.localeSyncEnabled, snapshot)
+        ]).then(([locRes]) => {
+          messages.push(locRes.message);
+        })
+      );
     }
 
     if (this.settings.webrtcProtectionEnabled) {
-      const rtcRes = await this.webrtcService.enable(
-        this.settings.webrtcStrictMode,
-        this.vpnStatus,
-        this.isAdmin,
-        snapshot
+      tasks.push(
+        this.webrtcService
+          .enable(this.settings.webrtcStrictMode, this.vpnStatus, this.isAdmin, snapshot)
+          .then((r) => {
+            if (r.requiresAdmin) requiresAdmin = true;
+            messages.push(r.message);
+          })
       );
-      if (rtcRes.requiresAdmin) requiresAdmin = true;
-      messages.push(rtcRes.message);
     }
 
     if (this.settings.dnsIpProtectionEnabled) {
-      const dnsRes = await this.dnsIpService.enable(
-        this.settings.blockIpv6Leak,
-        this.vpnStatus,
-        this.isAdmin,
-        snapshot
+      tasks.push(
+        this.dnsIpService
+          .enable(this.settings.blockIpv6Leak, this.vpnStatus, this.isAdmin, snapshot)
+          .then((r) => {
+            if (r.requiresAdmin) requiresAdmin = true;
+            messages.push(r.message);
+          })
       );
-      if (dnsRes.requiresAdmin) requiresAdmin = true;
-      messages.push(dnsRes.message);
     }
 
-    await this.store.saveSnapshot(snapshot);
-    await this.recoveryService.writeAndArm(snapshot, this.isAdmin);
+    await Promise.all(tasks);
+    await Promise.all([
+      this.store.saveSnapshot(snapshot),
+      this.recoveryService.writeAndArm(snapshot, this.isAdmin)
+    ]);
     return {
       ok: !requiresAdmin,
       requiresAdmin,
@@ -802,21 +823,27 @@ export class ProtectionCoordinator {
       this.logger.info('Restore', 'Restoring original Windows settings...');
       this.hadHealthyVpnSession = false;
 
-      await this.killSwitchService.disengage(this.snapshot, this.isAdmin, 'Restoring defaults');
+      const snap = this.snapshot;
+      const restoreOps: Promise<unknown>[] = [
+        this.killSwitchService.disengage(snap, this.isAdmin, 'Restoring defaults'),
+        this.recoveryService.disarm(this.isAdmin)
+      ];
 
-      if (this.snapshot) {
-        await this.webrtcService.disableAndRestore(this.snapshot, this.isAdmin);
-        await this.dnsIpService.disableAndRestore(this.snapshot, this.isAdmin);
-        await this.locationService.restore(this.snapshot, this.isAdmin);
-        await this.tzLocaleService.restore(this.snapshot, this.isAdmin);
+      if (snap) {
+        restoreOps.push(
+          this.webrtcService.disableAndRestore(snap, this.isAdmin),
+          this.dnsIpService.disableAndRestore(snap, this.isAdmin),
+          this.locationService.restore(snap, this.isAdmin),
+          this.tzLocaleService.restore(snap, this.isAdmin)
+        );
+      }
 
+      await Promise.all(restoreOps);
+
+      if (snap) {
         await this.store.clearSnapshot();
         this.snapshot = null;
       }
-
-      // Sweep any stray GeoShield_* firewall rules & disarm RunOnce boot recovery
-      await this.killSwitchService.healStaleFirewallState(this.isAdmin);
-      await this.recoveryService.disarm(this.isAdmin);
 
       if (!keepProtectionPreference) {
         this.settings.protectionEnabled = false;

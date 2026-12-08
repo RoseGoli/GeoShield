@@ -64,88 +64,69 @@ export class DnsIpProtectionService {
       };
     }
 
-    // 1. Disable Smart Multi-Homed Name Resolution
-    const smhnrBackup = await queryRegistryValue(DNS_CLIENT_POLICY_KEY, 'DisableSmartNameResolution');
+    // Parallelize backup query + stale rule removal
+    const [smhnrBackup] = await Promise.all([
+      queryRegistryValue(DNS_CLIENT_POLICY_KEY, 'DisableSmartNameResolution'),
+      this.removeFirewallRules(snapshot)
+    ]);
     this.store.addRegistryBackupOnce(snapshot, smhnrBackup);
-    const regRes = await setRegistryValue(
-      DNS_CLIENT_POLICY_KEY,
-      'DisableSmartNameResolution',
-      'REG_DWORD',
-      '1'
-    );
-    if (regRes.ok) {
-      this.logger.success('DNS', 'Disabled Windows Smart Multi-Homed Name Resolution (prevents parallel NIC DNS leaks).');
-    }
 
-    // 2. Remove stale GeoShield DNS/IPv6 firewall rules before recreating for current NICs
-    await this.removeFirewallRules(snapshot);
+    const ops: Promise<unknown>[] = [
+      setRegistryValue(DNS_CLIENT_POLICY_KEY, 'DisableSmartNameResolution', 'REG_DWORD', '1')
+    ];
 
-    // 3. Block outbound DNS (UDP + TCP port 53) on physical non-VPN local IPs when VPN is active
     if (vpnStatus.connected) {
-      let blockedNicIps = 0;
       for (const adapter of vpnStatus.physicalAdapters) {
         for (const ip of adapter.ipv4Addresses) {
           if (net.isIP(ip) !== 4) continue;
           for (const proto of ['UDP', 'TCP']) {
             const ruleName = `${DNS_RULE_PREFIX}Block_${proto}_${ip.replace(/\./g, '_')}`;
-            const fwRes = await runExe('netsh.exe', [
-              'advfirewall',
-              'firewall',
-              'add',
-              'rule',
-              `name=${ruleName}`,
-              'dir=out',
-              'action=block',
-              `protocol=${proto}`,
-              `localip=${ip}`,
-              'remoteport=53',
-              'profile=any',
-              'enable=yes'
-            ]);
-            if (fwRes.ok) {
-              this.store.addFirewallRuleName(snapshot, ruleName);
-            }
+            ops.push(
+              runExe('netsh.exe', [
+                'advfirewall',
+                'firewall',
+                'add',
+                'rule',
+                `name=${ruleName}`,
+                'dir=out',
+                'action=block',
+                `protocol=${proto}`,
+                `localip=${ip}`,
+                'remoteport=53',
+                'profile=any',
+                'enable=yes'
+              ]).then((fwRes) => {
+                if (fwRes.ok) this.store.addFirewallRuleName(snapshot, ruleName);
+              })
+            );
           }
-          blockedNicIps++;
         }
       }
-      this.logger.success(
-        'DNS',
-        `Forced DNS through VPN (${vpnStatus.adapterName}): blocked non-VPN DNS on ${blockedNicIps} physical IP(s).`
-      );
-    } else {
-      this.logger.warn(
-        'DNS',
-        'VPN is not currently connected — Smart Multi-Homed disabled, but non-VPN DNS block deferred until VPN connects so internet is not broken.'
-      );
     }
 
-    // 4. Block global IPv6 outbound traffic if requested and VPN lacks IPv6
     if (blockIpv6Leak && (!vpnStatus.connected || !vpnStatus.vpnIpv6)) {
-      const ipv6Res = await runExe('netsh.exe', [
-        'advfirewall',
-        'firewall',
-        'add',
-        'rule',
-        `name=${IPV6_RULE_NAME}`,
-        'dir=out',
-        'action=block',
-        'protocol=any',
-        'remoteip=2000::/3',
-        'profile=any',
-        'enable=yes'
-      ]);
-      if (ipv6Res.ok) {
-        this.store.addFirewallRuleName(snapshot, IPV6_RULE_NAME);
-        this.logger.success('IPv6', 'Blocked outbound global IPv6 (2000::/3) to prevent IPv6 leaks.');
-      } else {
-        this.logger.warn('IPv6', `Could not add IPv6 firewall rule: ${ipv6Res.stderr || ipv6Res.stdout}`);
-      }
+      ops.push(
+        runExe('netsh.exe', [
+          'advfirewall',
+          'firewall',
+          'add',
+          'rule',
+          `name=${IPV6_RULE_NAME}`,
+          'dir=out',
+          'action=block',
+          'protocol=any',
+          'remoteip=2000::/3',
+          'profile=any',
+          'enable=yes'
+        ]).then((ipv6Res) => {
+          if (ipv6Res.ok) this.store.addFirewallRuleName(snapshot, IPV6_RULE_NAME);
+        })
+      );
     }
 
-    // 5. Flush Windows DNS cache
-    await runExe('ipconfig.exe', ['/flushdns']);
-    this.logger.info('DNS', 'Flushed Windows DNS resolver cache.');
+    ops.push(runExe('ipconfig.exe', ['/flushdns']));
+    await Promise.all(ops);
+    this.logger.success('DNS/IP', 'DNS & IPv6 leak protection active.');
 
     return { ok: true, message: 'DNS & IPv6 leak protection applied.' };
   }
@@ -154,9 +135,11 @@ export class DnsIpProtectionService {
     const toRemove = snapshot.createdFirewallRules.filter(
       (r) => r.startsWith(DNS_RULE_PREFIX) || r === IPV6_RULE_NAME
     );
-    for (const ruleName of toRemove) {
-      await runExe('netsh.exe', ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleName}`]);
-    }
+    await Promise.all(
+      toRemove.map((ruleName) =>
+        runExe('netsh.exe', ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleName}`])
+      )
+    );
     snapshot.createdFirewallRules = snapshot.createdFirewallRules.filter(
       (r) => !r.startsWith(DNS_RULE_PREFIX) && r !== IPV6_RULE_NAME
     );
@@ -165,15 +148,14 @@ export class DnsIpProtectionService {
   public async disableAndRestore(snapshot: SystemStateSnapshot, isAdmin: boolean): Promise<void> {
     if (process.platform !== 'win32' || !isAdmin) return;
 
-    await this.removeFirewallRules(snapshot);
+    await Promise.all([
+      this.removeFirewallRules(snapshot),
+      ...snapshot.registryBackups
+        .filter((e) => e.keyPath.toUpperCase() === DNS_CLIENT_POLICY_KEY.toUpperCase())
+        .map((e) => restoreRegistryEntry(e)),
+      runExe('ipconfig.exe', ['/flushdns'])
+    ]);
 
-    for (const entry of snapshot.registryBackups) {
-      if (entry.keyPath.toUpperCase() === DNS_CLIENT_POLICY_KEY.toUpperCase()) {
-        await restoreRegistryEntry(entry);
-      }
-    }
-
-    await runExe('ipconfig.exe', ['/flushdns']);
-    this.logger.info('DNS/IP', 'Removed DNS/IPv6 firewall rules and restored Windows DNSClient policy.');
+    this.logger.info('DNS/IP', 'Removed DNS/IPv6 firewall rules and restored DNS policy.');
   }
 }

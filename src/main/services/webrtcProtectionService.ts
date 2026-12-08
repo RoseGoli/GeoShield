@@ -62,52 +62,25 @@ export class WebRtcProtectionService {
       };
     }
 
-    // Layer 1: Browser OS Enterprise Policies
+    // Layer 1: Browser OS Enterprise Policies (parallelized for speed)
     const policyValue = strictMode ? 'disable_non_proxied_udp' : 'default_public_interface_only';
-    for (const target of CHROMIUM_POLICY_KEYS) {
-      const backup = await queryRegistryValue(target.key, 'WebRtcIPHandling');
-      this.store.addRegistryBackupOnce(snapshot, backup);
-      const res = await setRegistryValue(target.key, 'WebRtcIPHandling', 'REG_SZ', policyValue);
-      if (res.ok) {
-        this.logger.info('WebRTC', `Applied ${target.browser} policy: WebRtcIPHandling = ${policyValue}.`);
-      }
+    const backups = await Promise.all([
+      ...CHROMIUM_POLICY_KEYS.map((t) => queryRegistryValue(t.key, 'WebRtcIPHandling')),
+      queryRegistryValue(FIREFOX_PREF_KEY, 'media.peerconnection.ice.default_address_only'),
+      queryRegistryValue(FIREFOX_PREF_KEY, 'media.peerconnection.ice.no_host')
+    ]);
+    for (const b of backups) {
+      this.store.addRegistryBackupOnce(snapshot, b);
     }
 
-    // Firefox Windows GPO policy for WebRTC ICE restriction
-    const ffPrefsJson = JSON.stringify({
-      'media.peerconnection.ice.default_address_only': { Value: true, Status: 'locked' },
-      'media.peerconnection.ice.no_host': { Value: true, Status: 'locked' },
-      ...(strictMode
-        ? { 'media.peerconnection.ice.proxy_only_if_behind_proxy': { Value: true, Status: 'locked' } }
-        : {})
-    });
-    const ffBackup = await queryRegistryValue(FIREFOX_PREF_KEY, 'GeoShieldWebRtc');
-    this.store.addRegistryBackupOnce(snapshot, ffBackup);
-    // Firefox expects individual preference values or Preferences JSON depending on version;
-    // writing standard Preferences\media.peerconnection.* under HKLM\SOFTWARE\Policies\Mozilla\Firefox\Preferences
-    const ffDefaultOnlyBackup = await queryRegistryValue(
-      FIREFOX_PREF_KEY,
-      'media.peerconnection.ice.default_address_only'
-    );
-    this.store.addRegistryBackupOnce(snapshot, ffDefaultOnlyBackup);
-    await setRegistryValue(
-      FIREFOX_PREF_KEY,
-      'media.peerconnection.ice.default_address_only',
-      'REG_DWORD',
-      '1'
-    );
-
-    const ffNoHostBackup = await queryRegistryValue(
-      FIREFOX_PREF_KEY,
-      'media.peerconnection.ice.no_host'
-    );
-    this.store.addRegistryBackupOnce(snapshot, ffNoHostBackup);
-    await setRegistryValue(FIREFOX_PREF_KEY, 'media.peerconnection.ice.no_host', 'REG_DWORD', '1');
-    void ffPrefsJson;
+    await Promise.all([
+      ...CHROMIUM_POLICY_KEYS.map((t) => setRegistryValue(t.key, 'WebRtcIPHandling', 'REG_SZ', policyValue)),
+      setRegistryValue(FIREFOX_PREF_KEY, 'media.peerconnection.ice.default_address_only', 'REG_DWORD', '1'),
+      setRegistryValue(FIREFOX_PREF_KEY, 'media.peerconnection.ice.no_host', 'REG_DWORD', '1'),
+      this.removeFirewallRules(snapshot)
+    ]);
 
     // Layer 2: Windows Firewall STUN/TURN Rules
-    await this.removeFirewallRules(snapshot);
-
     if (strictMode || !vpnStatus.connected) {
       const ruleName = `${RULE_PREFIX}Block_STUN_Global`;
       const fwRes = await runExe('netsh.exe', [
@@ -125,47 +98,37 @@ export class WebRtcProtectionService {
       ]);
       if (fwRes.ok) {
         this.store.addFirewallRuleName(snapshot, ruleName);
-        this.logger.success(
-          'WebRTC',
-          strictMode
-            ? `Strict Firewall rule enabled: blocked outbound STUN/TURN UDP (${STUN_UDP_PORTS}).`
-            : `VPN disconnected — blocked outbound STUN/TURN UDP (${STUN_UDP_PORTS}) as fail-safe.`
-        );
-      } else {
-        this.logger.error('WebRTC', `Failed to create firewall rule: ${fwRes.stderr || fwRes.stdout}`);
       }
     } else {
-      // VPN is connected & non-strict mode: block STUN/TURN exclusively on physical non-VPN local IPs
-      let createdCount = 0;
+      const fwOps: Promise<void>[] = [];
       for (const adapter of vpnStatus.physicalAdapters) {
         for (const ip of adapter.ipv4Addresses) {
           if (net.isIP(ip) !== 4) continue;
           const safeName = `${RULE_PREFIX}Block_STUN_Physical_${ip.replace(/\./g, '_')}`;
-          const fwRes = await runExe('netsh.exe', [
-            'advfirewall',
-            'firewall',
-            'add',
-            'rule',
-            `name=${safeName}`,
-            'dir=out',
-            'action=block',
-            'protocol=UDP',
-            `localip=${ip}`,
-            `remoteport=${STUN_UDP_PORTS}`,
-            'profile=any',
-            'enable=yes'
-          ]);
-          if (fwRes.ok) {
-            this.store.addFirewallRuleName(snapshot, safeName);
-            createdCount++;
-          }
+          fwOps.push(
+            runExe('netsh.exe', [
+              'advfirewall',
+              'firewall',
+              'add',
+              'rule',
+              `name=${safeName}`,
+              'dir=out',
+              'action=block',
+              'protocol=UDP',
+              `localip=${ip}`,
+              `remoteport=${STUN_UDP_PORTS}`,
+              'profile=any',
+              'enable=yes'
+            ]).then((fwRes) => {
+              if (fwRes.ok) this.store.addFirewallRuleName(snapshot, safeName);
+            })
+          );
         }
       }
-      this.logger.success(
-        'WebRTC',
-        `VPN-only STUN firewall active: blocked STUN UDP on ${createdCount} physical interface IP(s); allowed via ${vpnStatus.adapterName}.`
-      );
+      await Promise.all(fwOps);
     }
+
+    this.logger.success('WebRTC', `WebRTC protection enabled (${policyValue}).`);
 
     return {
       ok: true,
@@ -184,9 +147,11 @@ export class WebRtcProtectionService {
 
   public async removeFirewallRules(snapshot: SystemStateSnapshot): Promise<void> {
     const webRtcRules = snapshot.createdFirewallRules.filter((r) => r.startsWith(RULE_PREFIX));
-    for (const ruleName of webRtcRules) {
-      await runExe('netsh.exe', ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleName}`]);
-    }
+    await Promise.all(
+      webRtcRules.map((ruleName) =>
+        runExe('netsh.exe', ['advfirewall', 'firewall', 'delete', 'rule', `name=${ruleName}`])
+      )
+    );
     snapshot.createdFirewallRules = snapshot.createdFirewallRules.filter(
       (r) => !r.startsWith(RULE_PREFIX)
     );
@@ -195,19 +160,18 @@ export class WebRtcProtectionService {
   public async disableAndRestore(snapshot: SystemStateSnapshot, isAdmin: boolean): Promise<void> {
     if (process.platform !== 'win32' || !isAdmin) return;
 
-    await this.removeFirewallRules(snapshot);
-
     const targetKeys = new Set([
       ...CHROMIUM_POLICY_KEYS.map((k) => k.key.toUpperCase()),
       FIREFOX_PREF_KEY.toUpperCase()
     ]);
 
-    for (const entry of snapshot.registryBackups) {
-      if (targetKeys.has(entry.keyPath.toUpperCase())) {
-        await restoreRegistryEntry(entry);
-      }
-    }
+    await Promise.all([
+      this.removeFirewallRules(snapshot),
+      ...snapshot.registryBackups
+        .filter((e) => targetKeys.has(e.keyPath.toUpperCase()))
+        .map((e) => restoreRegistryEntry(e))
+    ]);
 
-    this.logger.info('WebRTC', 'Removed GeoShield WebRTC firewall rules and restored browser policies.');
+    this.logger.info('WebRTC', 'Removed WebRTC firewall rules and restored browser policies.');
   }
 }
