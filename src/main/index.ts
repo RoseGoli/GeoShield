@@ -18,14 +18,13 @@ import { UpdateService } from './services/updateService';
 import { VpnDetectorService } from './services/vpnDetectorService';
 import { WebRtcProtectionService } from './services/webrtcProtectionService';
 
-// Ultra-lightweight Electron configuration:
-// Disable Chromium's separate GPU subprocess (~50-80 MB RAM saved) since GeoShield
-// is a compact flat UI with zero WebGL/3D/video workloads.
+// Lean Electron flags + CalculateNativeWinOcclusion disabled to prevent Windows DWM
+// black-screen framebuffer eviction after minimizing or hiding to tray.
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=80');
 app.commandLine.appendSwitch(
   'disable-features',
-  'AutofillServerCommunication,MediaRouter,HardwareMediaKeyHandling,WebBluetooth,WebUSB'
+  'CalculateNativeWinOcclusion,AutofillServerCommunication,MediaRouter,HardwareMediaKeyHandling,WebBluetooth,WebUSB'
 );
 
 let mainWindow: BrowserWindow | null = null;
@@ -73,13 +72,26 @@ function createWindow(): BrowserWindow {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      backgroundThrottling: true
+      backgroundThrottling: false
     }
   });
 
   win.setMenuBarVisibility(false);
   const rendererHtml = path.join(__dirname, '..', 'renderer', 'index.html');
   void win.loadFile(rendererHtml);
+
+  const forceRepaint = (): void => {
+    if (win.isDestroyed()) return;
+    win.webContents.invalidate();
+    void win.webContents
+      .executeJavaScript(
+        'document.documentElement.style.opacity="0.999";requestAnimationFrame(()=>{document.documentElement.style.opacity="";});'
+      )
+      .catch(() => {});
+    if (coordinator) {
+      win.webContents.send(IPC_CHANNELS.STATE_UPDATED, coordinator.getState());
+    }
+  };
 
   win.once('ready-to-show', () => {
     if (!startMinimized && !win.isDestroyed()) {
@@ -88,10 +100,18 @@ function createWindow(): BrowserWindow {
     }
   });
 
-  win.on('show', () => {
-    // Sync fresh state once when reopened from system tray
-    if (coordinator && !win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.STATE_UPDATED, coordinator.getState());
+  win.on('show', forceRepaint);
+  win.on('restore', forceRepaint);
+  win.on('focus', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.invalidate();
+    }
+  });
+
+  win.webContents.on('render-process-gone', () => {
+    if (!win.isDestroyed()) {
+      logger?.warn('UI', 'Renderer surface reset detected — reloading UI cleanly.');
+      void win.loadFile(rendererHtml);
     }
   });
 
