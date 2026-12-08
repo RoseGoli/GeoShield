@@ -260,75 +260,99 @@ where
     Ok(dest_path)
 }
 
+/// Atomically swaps the running Windows executable IN-PLACE with ZERO PowerShell/batch scripts!
+///
+/// Windows NTFS permits renaming a running `.exe` within the same directory while it is executing.
+/// 1. Delete any stale `geoshield.exe.old`.
+/// 2. Rename running `geoshield.exe` -> `geoshield.exe.old`.
+/// 3. Copy verified downloaded binary -> `geoshield.exe` (works across drives; rolls back on error).
+/// 4. Release single-instance Mutex and launch the new `geoshield.exe` via `ShellExecuteW("open")`
+///    (which properly handles UAC elevation when launching `requireAdministrator` binaries).
+/// 5. On next startup, GeoShield cleans up `geoshield.exe.old` automatically.
 #[cfg(windows)]
-pub fn launch_inplace_swap_and_relaunch(staged_exe: &PathBuf) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
+pub fn apply_inplace_swap_and_relaunch(staged_exe: &PathBuf) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let current_pid = std::process::id();
-    let tmp_dir = std::env::temp_dir().join("GeoShield-Updates");
-    let script_path = tmp_dir.join("apply-inplace-update.ps1");
-
-    let cur_str = current_exe.to_string_lossy().replace('\'', "''");
-    let new_str = staged_exe.to_string_lossy().replace('\'', "''");
+    let old_exe = current_exe.with_extension("exe.old");
     let work_dir = current_exe
         .parent()
-        .map(|p| p.to_string_lossy().replace('\'', "''"))
-        .unwrap_or_default();
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
 
-    let script = format!(
-        r#"$ErrorActionPreference = 'SilentlyContinue'
-$pidToWait = {pid}
-for ($i = 0; $i -lt 60; $i++) {{
-  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
-  Start-Sleep -Milliseconds 150
-}}
-Start-Sleep -Milliseconds 250
-$replaced = $false
-for ($j = 0; $j -lt 15; $j++) {{
-  try {{
-    Copy-Item -LiteralPath '{new_exe}' -Destination '{cur_exe}' -Force -ErrorAction Stop
-    $replaced = $true
-    break
-  }} catch {{
-    Start-Sleep -Milliseconds 300
-  }}
-}}
-if ($replaced) {{
-  Remove-Item -LiteralPath '{new_exe}' -Force -ErrorAction SilentlyContinue
-}}
-Start-Process -FilePath '{cur_exe}' -WorkingDirectory '{work_dir}'
-Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
-"#,
-        pid = current_pid,
-        new_exe = new_str,
-        cur_exe = cur_str,
-        work_dir = work_dir
-    );
+    // 1. Clean up any leftover `.exe.old` from a prior update
+    let _ = std::fs::remove_file(&old_exe);
 
-    std::fs::write(&script_path, script).map_err(|e| e.to_string())?;
+    // 2. Rename currently running executable out of the way (allowed on Windows!)
+    std::fs::rename(&current_exe, &old_exe)
+        .map_err(|e| format!("Could not move current executable for update: {}", e))?;
 
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // 3. Copy the newly downloaded & validated executable into place
+    if let Err(copy_err) = std::fs::copy(staged_exe, &current_exe) {
+        // Roll back immediately so the app is never broken
+        let _ = std::fs::rename(&old_exe, &current_exe);
+        return Err(format!("Could not install updated executable: {}", copy_err));
+    }
 
-    std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &script_path.to_string_lossy(),
-        ])
-        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to spawn updater script: {}", e))?;
+    // Remove temporary downloaded file
+    let _ = std::fs::remove_file(staged_exe);
+
+    // 4. Release single-instance mutex BEFORE spawning the updated binary
+    crate::win_utils::release_single_instance_mutex();
+
+    // 5. Launch updated binary via ShellExecuteW ("open" respects embedded requireAdministrator UAC!)
+    let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = current_exe
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let dir: Vec<u16> = work_dir.as_os_str().encode_wide().chain(Some(0)).collect();
+
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            dir.as_ptr(),
+            SW_SHOWNORMAL,
+        )
+    };
+
+    if (res as isize) <= 32 {
+        return Err(format!(
+            "Update installed to {}, please relaunch GeoShield manually (ShellExecute code {}).",
+            current_exe.to_string_lossy(),
+            res as isize
+        ));
+    }
 
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub fn launch_inplace_swap_and_relaunch(_staged_exe: &PathBuf) -> Result<(), String> {
+pub fn apply_inplace_swap_and_relaunch(_staged_exe: &PathBuf) -> Result<(), String> {
     Err("In-place updates are only supported on Windows.".to_string())
+}
+
+/// Cleans up any leftover `geoshield.exe.old` created by a previous in-place self-update.
+/// Retries briefly in the background in case the previous process is still finishing exit.
+pub fn cleanup_old_binary() {
+    if let Ok(current_exe) = std::env::current_exe() {
+        let old_exe = current_exe.with_extension("exe.old");
+        if old_exe.exists() {
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    if std::fs::remove_file(&old_exe).is_ok() || !old_exe.exists() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            });
+        }
+    }
 }

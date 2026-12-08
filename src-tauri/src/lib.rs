@@ -307,6 +307,8 @@ fn setup_tray(app: &AppHandle, coord: Arc<Coordinator>) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    updater::cleanup_old_binary();
+
     if !win_utils::acquire_single_instance_mutex() {
         return;
     }

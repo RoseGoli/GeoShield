@@ -1410,11 +1410,11 @@ impl Coordinator {
         }
         self.emit_state().await;
 
-        // Restore OS defaults cleanly and release mutex before swapping & restarting
+        // Restore OS defaults cleanly before atomic in-place binary swap & relaunch
         let _ = self.restore_all_original_settings().await;
-        crate::win_utils::release_single_instance_mutex();
 
-        if let Err(e) = updater::launch_inplace_swap_and_relaunch(&staged_path) {
+        if let Err(e) = updater::apply_inplace_swap_and_relaunch(&staged_path) {
+            let _ = crate::win_utils::acquire_single_instance_mutex();
             {
                 let mut st = self.state.lock().await;
                 st.update_state.status = "error".into();
@@ -1424,10 +1424,10 @@ impl Coordinator {
             return ActionResult::err(e);
         }
 
-        // Exit cleanly after short flush so swap script replaces exe immediately
+        // Exit old process immediately so new version takes over cleanly
         if let Some(app) = self.app_handle.lock().await.clone() {
             tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                 app.exit(0);
             });
         }
