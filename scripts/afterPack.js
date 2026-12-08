@@ -13,8 +13,7 @@ exports.default = async function afterPack(context) {
     'dxil.dll',
     'vk_swiftshader.dll',
     'vk_swiftshader_icd.json',
-    'vulkan-1.dll',
-    'd3dcompiler_47.dll'
+    'vulkan-1.dll'
   ];
 
   let savedBytes = 0;

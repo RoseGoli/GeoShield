@@ -1,4 +1,5 @@
 import http, { IncomingMessage, ServerResponse } from 'node:http';
+import { app } from 'electron';
 import { BridgeProfilePayload } from '../../shared/types';
 import { LoggingService } from './loggingService';
 
@@ -98,7 +99,7 @@ export class LocalBridgeServer {
 
     if (req.url === '/api/health') {
       res.writeHead(200);
-      res.end(JSON.stringify({ status: 'ok', service: 'GeoShield', version: '1.0.0' }));
+      res.end(JSON.stringify({ status: 'ok', service: 'GeoShield', version: app.getVersion() }));
       return;
     }
 

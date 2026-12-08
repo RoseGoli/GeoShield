@@ -50,10 +50,10 @@ function isNewerVersion(remote: string, current: string): boolean {
 
 /**
  * In-app remote updater powered directly by GitHub Releases.
- * - Checks RoseGoli/GeoShield latest release without external servers.
- * - Streams the Windows .exe update directly with live progress reporting.
- * - Supports silent in-place self-replacement for Portable .exe builds AND
- *   silent /S upgrade for NSIS installed builds — no browser or manual install required.
+ * Handles both Portable (.exe) and Installed (NSIS Setup) builds safely:
+ * - Waits for ALL GeoShield processes & lockfiles to exit before installing/swapping
+ * - Retries file replacement on Portable builds until the outer NSIS stub unlocks
+ * - Runs NSIS /S silently with -Wait and explicitly relaunches the updated GeoShield.exe
  */
 export class UpdateService {
   private readonly logger: LoggingService;
@@ -179,10 +179,6 @@ export class UpdateService {
     }
   }
 
-  /**
-   * Downloads the latest .exe directly from GitHub Releases and applies it automatically
-   * without manual download or installer UI.
-   */
   public async downloadAndApplyUpdate(onPrepareQuit: () => Promise<void>): Promise<ActionResult> {
     if (!this.downloadUrl || !this.downloadAssetName) {
       const check = await this.checkForUpdates();
@@ -246,7 +242,11 @@ export class UpdateService {
         fileStream.end();
       });
 
-      // Sanity-check PE executable header ('MZ')
+      // Verify PE header ('MZ') and minimum size
+      const stat = await fsp.stat(destPath);
+      if (stat.size < 1024 * 1024) {
+        throw new Error('Downloaded update file appears truncated.');
+      }
       const fd = await fsp.open(destPath, 'r');
       const magic = Buffer.alloc(2);
       await fd.read(magic, 0, 2, 0);
@@ -262,7 +262,7 @@ export class UpdateService {
       });
 
       if (!app.isPackaged) {
-        this.logger.success('Update', `Downloaded v${this.state.latestVersion} to ${destPath} (dev mode — skipped self-replace).`);
+        this.logger.success('Update', `Downloaded v${this.state.latestVersion} to ${destPath} (dev mode).`);
         this.setState({
           status: 'available',
           downloadProgress: 100,
@@ -271,54 +271,103 @@ export class UpdateService {
         return { ok: true, message: 'Update downloaded (dev mode cannot overwrite electron.exe).' };
       }
 
-      const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
+      const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE ?? '';
+      const installedExe = process.execPath;
       const isSetupExe = /setup.*\.exe$/i.test(this.downloadAssetName);
+      const logFile = path.join(updateDir, 'update.log');
+      const scriptPath = path.join(updateDir, 'apply-update.ps1');
+      const esc = (s: string): string => s.replace(/'/g, "''");
 
-      // Cleanly disengage/restore temporary state before swapping binary
-      await onPrepareQuit();
+      let psBody = `
+$ErrorActionPreference = 'Continue'
+$logFile = '${esc(logFile)}'
+function Log($msg) { Add-Content -Path $logFile -Value ("[" + (Get-Date -Format "HH:mm:ss") + "] " + $msg) -ErrorAction SilentlyContinue }
+Log "Updater started for PID ${process.pid}"
 
-      if (portableTarget) {
-        // Atomic in-place swap for Portable .exe & instant relaunch
-        const scriptPath = path.join(updateDir, 'apply-update.ps1');
-        const esc = (s: string): string => s.replace(/'/g, "''");
-        const psScript = `
-$ErrorActionPreference = 'SilentlyContinue'
-$targetPid = ${process.pid}
-for ($i = 0; $i -lt 60; $i++) {
-  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
+# 1. Wait for current GeoShield process tree to exit cleanly
+for ($i = 0; $i -lt 40; $i++) {
+  $running = Get-Process -Name 'GeoShield' -ErrorAction SilentlyContinue
+  if (-not $running) { break }
   Start-Sleep -Milliseconds 300
 }
-Start-Sleep -Milliseconds 500
-Move-Item -Path '${esc(destPath)}' -Destination '${esc(portableTarget)}' -Force
-Start-Process -FilePath '${esc(portableTarget)}'
-Remove-Item -Path '${esc(scriptPath)}' -Force
+# Ensure no straggler holds the single-instance lockfile or executable
+$still = Get-Process -Name 'GeoShield' -ErrorAction SilentlyContinue
+if ($still) {
+  Log "Force-closing remaining GeoShield process(es)..."
+  $still | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 800
+}
 `;
-        await fsp.writeFile(scriptPath, psScript, 'utf8');
-        const child = spawn(
-          'powershell.exe',
-          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-          { detached: true, stdio: 'ignore', windowsHide: true }
-        );
-        child.unref();
+
+      if (portableTarget) {
+        psBody += `
+# 2. Portable self-update with retry loop (waits for outer NSIS portable stub to unlock)
+$src = '${esc(destPath)}'
+$dst = '${esc(portableTarget)}'
+$replaced = $false
+for ($try = 1; $try -le 25; $try++) {
+  try {
+    Copy-Item -Path $src -Destination $dst -Force -ErrorAction Stop
+    $replaced = $true
+    Log "Replaced portable exe on attempt $try"
+    break
+  } catch {
+    Log "Attempt $try locked: $($_.Exception.Message)"
+    Start-Sleep -Milliseconds 500
+  }
+}
+Remove-Item -Path $src -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 600
+Log "Launching updated portable exe: $dst"
+Start-Process -FilePath $dst
+`;
       } else if (isSetupExe) {
-        // Silent NSIS update (/S) and automatic relaunch
-        const child = spawn(destPath, ['/S'], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true
-        });
-        child.unref();
+        psBody += `
+# 2. Silent NSIS upgrade (-Wait guarantees install completes BEFORE relaunching GeoShield!)
+$installer = '${esc(destPath)}'
+$appExe = '${esc(installedExe)}'
+Log "Running silent installer: $installer /S"
+$proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+Log "Silent installer exited with code $($proc.ExitCode)"
+Start-Sleep -Milliseconds 800
+Remove-Item -Path $installer -Force -ErrorAction SilentlyContinue
+if (Test-Path $appExe) {
+  Log "Relaunching updated GeoShield: $appExe"
+  Start-Process -FilePath $appExe
+} else {
+  $fallback = Join-Path $env:LOCALAPPDATA 'Programs\\GeoShield\\GeoShield.exe'
+  if (Test-Path $fallback) {
+    Log "Relaunching fallback path: $fallback"
+    Start-Process -FilePath $fallback
+  }
+}
+`;
       } else {
-        // Unpacked install fallback: launch updated portable directly
-        const child = spawn(destPath, [], {
-          detached: true,
-          stdio: 'ignore'
-        });
-        child.unref();
+        psBody += `
+Start-Sleep -Milliseconds 600
+Start-Process -FilePath '${esc(destPath)}'
+`;
       }
 
-      this.logger.success('Update', `Launching v${this.state.latestVersion}...`);
-      setTimeout(() => app.exit(0), 250);
+      psBody += `
+Remove-Item -Path '${esc(scriptPath)}' -Force -ErrorAction SilentlyContinue
+`;
+
+      await fsp.writeFile(scriptPath, psBody, 'utf8');
+
+      // Cleanly shut down coordinator & release single-instance lock BEFORE spawning updater
+      await onPrepareQuit();
+      app.releaseSingleInstanceLock();
+
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        { detached: true, stdio: 'ignore', windowsHide: true }
+      );
+      child.unref();
+
+      this.logger.success('Update', `Launching v${this.state.latestVersion} updater...`);
+      setTimeout(() => app.exit(0), 150);
       return { ok: true, message: `Updating to v${this.state.latestVersion}...` };
     } catch (err) {
       const msg = `Update failed: ${err instanceof Error ? err.message : String(err)}`;

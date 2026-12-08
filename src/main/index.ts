@@ -41,11 +41,12 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      mainWindow = createWindow();
     }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
   });
 }
 
@@ -79,6 +80,13 @@ function createWindow(): BrowserWindow {
   win.setMenuBarVisibility(false);
   const rendererHtml = path.join(__dirname, '..', 'renderer', 'index.html');
   void win.loadFile(rendererHtml);
+
+  win.once('ready-to-show', () => {
+    if (!startMinimized && !win.isDestroyed()) {
+      win.show();
+      win.focus();
+    }
+  });
 
   win.on('show', () => {
     // Sync fresh state once when reopened from system tray
@@ -226,12 +234,13 @@ function wireIpcHandlers(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  // Automatically request Administrator elevation on Windows launch (in addition to
-  // the requireAdministrator manifest embedded in the built .exe).
-  const skipElevate = process.argv.includes('--no-elevate');
+  // Packaged Windows .exe embeds requireAdministrator in its PE manifest so Windows UAC
+  // elevates natively. Only run the fallback PowerShell elevation helper in unpackaged dev mode.
+  const skipElevate = process.argv.includes('--no-elevate') || app.isPackaged;
   if (process.platform === 'win32' && !skipElevate) {
     const alreadyAdmin = await checkIsAdministrator();
     if (!alreadyAdmin) {
+      app.releaseSingleInstanceLock();
       const elevated = await relaunchAsAdministrator(process.execPath, [
         ...process.argv.slice(1),
         '--no-elevate'
