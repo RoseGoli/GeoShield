@@ -23,6 +23,7 @@ import { LeakDetectionService } from './leakDetectionService';
 import { LocalBridgeServer } from './localBridgeServer';
 import { LocationSpoofService } from './locationSpoofService';
 import { LoggingService } from './loggingService';
+import { RecoveryScriptService } from './recoveryScriptService';
 import { StartupService } from './startupService';
 import { DEFAULT_SETTINGS, StateStoreService } from './stateStoreService';
 import { TimezoneLocaleService } from './timezoneLocaleService';
@@ -49,10 +50,12 @@ export class ProtectionCoordinator {
   private readonly killSwitchService: KillSwitchService;
   private readonly leakDetector: LeakDetectionService;
   private readonly updateService: UpdateService;
+  private readonly recoveryService: RecoveryScriptService;
   private readonly bridgeServer: LocalBridgeServer;
 
   private isAdmin = false;
   private isBusy = false;
+  private isShuttingDown = false;
   private settings: AppSettings = { ...DEFAULT_SETTINGS };
   private snapshot: SystemStateSnapshot | null = null;
   private geoIp: GeoLocationInfo | null = null;
@@ -77,7 +80,8 @@ export class ProtectionCoordinator {
     dnsIpService: DnsIpProtectionService,
     killSwitchService: KillSwitchService,
     leakDetector: LeakDetectionService,
-    updateService: UpdateService
+    updateService: UpdateService,
+    recoveryService: RecoveryScriptService
   ) {
     this.logger = logger;
     this.store = store;
@@ -91,6 +95,7 @@ export class ProtectionCoordinator {
     this.killSwitchService = killSwitchService;
     this.leakDetector = leakDetector;
     this.updateService = updateService;
+    this.recoveryService = recoveryService;
     this.bridgeServer = new LocalBridgeServer(logger, () => this.getBridgeProfile());
     this.updateService.subscribe(() => this.emitState());
 
@@ -148,6 +153,10 @@ export class ProtectionCoordinator {
       `GeoShield started (${this.isAdmin ? 'Administrator' : 'Standard User'}).`
     );
 
+    // Startup safety heal: guarantees Windows Firewall DefaultOutboundAction is Allow
+    // and clears any stale Kill Switch rules left by an unexpected crash or legacy version.
+    await this.killSwitchService.healStaleFirewallState(this.isAdmin);
+
     if (this.settings.localBridgeEnabled) {
       await this.bridgeServer.start(this.settings.localBridgePort);
     }
@@ -200,7 +209,7 @@ export class ProtectionCoordinator {
   }
 
   private async smartBackgroundTick(): Promise<void> {
-    if (this.isBusy) return;
+    if (this.isBusy || this.isShuttingDown) return;
 
     const fp = this.computeInterfaceFingerprint();
     const ifaceChanged = fp !== this.lastIfaceFingerprint;
@@ -219,7 +228,7 @@ export class ProtectionCoordinator {
   }
 
   private async periodicCheck(ifaceChanged = false): Promise<void> {
-    if (this.isBusy) return;
+    if (this.isBusy || this.isShuttingDown) return;
     const prevIp = this.lastKnownIp;
     const prevVpn = this.vpnStatus.connected;
 
@@ -230,13 +239,15 @@ export class ProtectionCoordinator {
 
     // CASE 1: VPN just dropped while Protection + Kill Switch are enabled!
     if (
+      !this.isShuttingDown &&
       !this.vpnStatus.connected &&
       this.settings.protectionEnabled &&
       this.settings.killSwitchEnabled &&
       (prevVpn || this.hadHealthyVpnSession)
     ) {
       const snap = await this.ensureSnapshot();
-      await this.killSwitchService.engage('VPN tunnel disconnected', this.isAdmin, snap);
+      await this.killSwitchService.engage('VPN tunnel disconnected', this.vpnStatus, this.isAdmin, snap);
+      await this.recoveryService.writeAndArm(snap, this.isAdmin);
       this.emitState();
       return;
     }
@@ -266,6 +277,7 @@ export class ProtectionCoordinator {
 
     // CASE 3: Corrupted / stalled VPN tunnel (VPN adapter exists, but connectivity dropped)
     if (
+      !this.isShuttingDown &&
       !newGeo &&
       this.vpnStatus.connected &&
       this.settings.protectionEnabled &&
@@ -273,7 +285,8 @@ export class ProtectionCoordinator {
       this.hadHealthyVpnSession
     ) {
       const snap = await this.ensureSnapshot();
-      await this.killSwitchService.engage('VPN tunnel unresponsive / corrupted', this.isAdmin, snap);
+      await this.killSwitchService.engage('VPN tunnel unresponsive / corrupted', this.vpnStatus, this.isAdmin, snap);
+      await this.recoveryService.writeAndArm(snap, this.isAdmin);
       this.emitState();
       return;
     }
@@ -469,15 +482,17 @@ export class ProtectionCoordinator {
         }
 
         // If Kill Switch is enabled and NO VPN is connected when enabling Protection,
-        // lock down outbound traffic and wait for VPN to connect!
+        // lock down browsers/leaks safely and wait for VPN to connect!
         if (!this.vpnStatus.connected && this.settings.killSwitchEnabled) {
           const snap = await this.ensureSnapshot();
           await this.applyAllActiveProtections();
           const ksRes = await this.killSwitchService.engage(
             'Waiting for VPN connection',
+            this.vpnStatus,
             this.isAdmin,
             snap
           );
+          await this.recoveryService.writeAndArm(snap, this.isAdmin);
           return {
             ok: ksRes.ok,
             requiresAdmin: ksRes.requiresAdmin,
@@ -772,6 +787,7 @@ export class ProtectionCoordinator {
     }
 
     await this.store.saveSnapshot(snapshot);
+    await this.recoveryService.writeAndArm(snapshot, this.isAdmin);
     return {
       ok: !requiresAdmin,
       requiresAdmin,
@@ -779,16 +795,14 @@ export class ProtectionCoordinator {
     };
   }
 
-  public async restoreAllOriginalSettings(): Promise<ActionResult> {
+  public async restoreAllOriginalSettings(keepProtectionPreference = false): Promise<ActionResult> {
     this.isBusy = true;
     this.emitState();
     try {
       this.logger.info('Restore', 'Restoring original Windows settings...');
       this.hadHealthyVpnSession = false;
 
-      if (this.killSwitchService.isEngaged()) {
-        await this.killSwitchService.disengage(this.snapshot, this.isAdmin, 'Protection turned off');
-      }
+      await this.killSwitchService.disengage(this.snapshot, this.isAdmin, 'Restoring defaults');
 
       if (this.snapshot) {
         await this.webrtcService.disableAndRestore(this.snapshot, this.isAdmin);
@@ -800,34 +814,52 @@ export class ProtectionCoordinator {
         this.snapshot = null;
       }
 
-      this.settings.protectionEnabled = false;
-      await this.store.saveSettings(this.settings);
+      // Sweep any stray GeoShield_* firewall rules & disarm RunOnce boot recovery
+      await this.killSwitchService.healStaleFirewallState(this.isAdmin);
+      await this.recoveryService.disarm(this.isAdmin);
 
-      this.leakReport = await this.leakDetector.runAudit(
-        this.geoIp,
-        this.vpnStatus,
-        this.computeActiveTarget(),
-        this.settings
-      );
+      if (!keepProtectionPreference) {
+        this.settings.protectionEnabled = false;
+        await this.store.saveSettings(this.settings);
+      }
 
-      this.logger.success('Restore', 'Original Windows settings restored.');
-      return { ok: true, message: 'Protection off — original settings restored.' };
+      if (!this.isShuttingDown) {
+        this.leakReport = await this.leakDetector.runAudit(
+          this.geoIp,
+          this.vpnStatus,
+          this.computeActiveTarget(),
+          this.settings
+        );
+      }
+
+      this.logger.success('Restore', 'Original Windows settings restored cleanly.');
+      return { ok: true, message: 'Original settings restored.' };
     } finally {
       this.isBusy = false;
       this.emitState();
     }
   }
 
-  public async shutdown(): Promise<void> {
+  public markSystemShuttingDown(): void {
+    this.isShuttingDown = true;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    if (this.killSwitchService.isEngaged()) {
-      await this.killSwitchService.disengage(this.snapshot, this.isAdmin, 'GeoShield exiting');
-    }
+  }
+
+  public emergencySyncShutdownRestore(): void {
+    this.markSystemShuttingDown();
+    this.recoveryService.runSyncOnShutdown();
+  }
+
+  public async shutdown(): Promise<void> {
+    this.markSystemShuttingDown();
+    // Always disengage Kill Switch on exit; restore all original OS settings when restoreOnExit is ON
     if (this.settings.restoreOnExit && this.snapshot) {
-      await this.restoreAllOriginalSettings();
+      await this.restoreAllOriginalSettings(true);
+    } else if (this.killSwitchService.isEngaged()) {
+      await this.killSwitchService.disengage(this.snapshot, this.isAdmin, 'GeoShield exiting');
     }
     await this.bridgeServer.stop();
   }

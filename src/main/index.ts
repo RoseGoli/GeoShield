@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, shell } from 'electron';
 import { AppSettings, IPC_CHANNELS, ManualOverrideConfig, ProtectionProfile } from '../shared/types';
 import { checkIsAdministrator, relaunchAsAdministrator } from './utils/windowsExec';
 import { DnsIpProtectionService } from './services/dnsIpProtectionService';
@@ -9,6 +9,7 @@ import { LeakDetectionService } from './services/leakDetectionService';
 import { LocationSpoofService } from './services/locationSpoofService';
 import { LoggingService } from './services/loggingService';
 import { ProtectionCoordinator } from './services/protectionCoordinator';
+import { RecoveryScriptService } from './services/recoveryScriptService';
 import { StartupService } from './services/startupService';
 import { StateStoreService } from './services/stateStoreService';
 import { StunClientService } from './services/stunClientService';
@@ -33,7 +34,17 @@ let coordinator: ProtectionCoordinator | null = null;
 let logger: LoggingService | null = null;
 let unsubState: (() => void) | null = null;
 let unsubLog: (() => void) | null = null;
-let isQuitting = false;
+let allowWindowClose = false;
+let shutdownStarted = false;
+let shutdownCompleted = false;
+
+// Prevent unhandled errors from crashing the app and leaving firewall rules orphaned
+process.on('uncaughtException', (err) => {
+  logger?.error('System', `Uncaught error: ${err.message}`);
+});
+process.on('unhandledRejection', (reason) => {
+  logger?.warn('System', `Unhandled async error: ${String(reason)}`);
+});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -117,11 +128,17 @@ function createWindow(): BrowserWindow {
 
   win.on('close', (event) => {
     const state = coordinator?.getState();
-    if (!isQuitting && state?.settings.minimizeToTray) {
+    if (!allowWindowClose && state?.settings.minimizeToTray) {
       event.preventDefault();
       win.hide();
       logger?.info('System', 'Minimized to system tray.');
     }
+  });
+
+  // Windows logoff / shutdown signal: synchronously restore OS settings before termination
+  win.on('session-end', () => {
+    allowWindowClose = true;
+    coordinator?.emergencySyncShutdownRestore();
   });
 
   win.on('closed', () => {
@@ -205,7 +222,8 @@ function wireIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.RELAUNCH_ADMIN, async () => {
     const ok = await relaunchAsAdministrator(process.execPath, process.argv.slice(1));
     if (ok) {
-      isQuitting = true;
+      allowWindowClose = true;
+      shutdownCompleted = true;
       app.exit(0);
       return { ok: true, message: 'Relaunching as Administrator...' };
     }
@@ -266,15 +284,18 @@ async function bootstrap(): Promise<void> {
         '--no-elevate'
       ]);
       if (elevated) {
-        isQuitting = true;
+        allowWindowClose = true;
+        shutdownCompleted = true;
         app.exit(0);
         return;
       }
     }
   }
 
+  const userDataPath = app.getPath('userData');
   logger = new LoggingService(60);
-  const store = new StateStoreService(app.getPath('userData'));
+  const store = new StateStoreService(userDataPath);
+  const recoveryService = new RecoveryScriptService(userDataPath, logger);
   const startupService = new StartupService(logger);
   const geoIpService = new GeoIpService(logger);
   const vpnDetector = new VpnDetectorService(logger);
@@ -305,15 +326,24 @@ async function bootstrap(): Promise<void> {
     dnsIpService,
     killSwitchService,
     leakDetector,
-    updateService
+    updateService,
+    recoveryService
   );
+
+  // Listen for Windows shutdown/reboot to immediately disarm Kill Switch & restore OS settings
+  powerMonitor.on('shutdown', () => {
+    allowWindowClose = true;
+    coordinator?.emergencySyncShutdownRestore();
+  });
 
   wireIpcHandlers();
   mainWindow = createWindow();
 
   trayService = new TrayService({
     onShowWindow: () => {
-      if (!mainWindow) return;
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        mainWindow = createWindow();
+      }
       mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
@@ -324,7 +354,8 @@ async function bootstrap(): Promise<void> {
     onRunLeakTest: () => void coordinator?.runLeakTest(),
     onRestoreOriginal: () => void coordinator?.restoreAllOriginalSettings(),
     onQuit: () => {
-      isQuitting = true;
+      // Allow window close & trigger full clean restore in before-quit!
+      allowWindowClose = true;
       app.quit();
     }
   });
@@ -352,26 +383,32 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', (event) => {
-  if (!isQuitting) {
-    event.preventDefault();
-    isQuitting = true;
-    void (async () => {
-      try {
-        unsubState?.();
-        unsubLog?.();
-        unsubState = null;
-        unsubLog = null;
-        await coordinator?.shutdown();
-      } finally {
-        trayService?.destroy();
-        app.quit();
-      }
-    })();
-  }
+  allowWindowClose = true;
+  if (shutdownCompleted) return;
+  event.preventDefault();
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+
+  void (async () => {
+    try {
+      unsubState?.();
+      unsubLog?.();
+      unsubState = null;
+      unsubLog = null;
+      await coordinator?.shutdown();
+    } catch {
+      // Fallback synchronous restore if async cleanup threw
+      coordinator?.emergencySyncShutdownRestore();
+    } finally {
+      trayService?.destroy();
+      shutdownCompleted = true;
+      app.exit(0);
+    }
+  })();
 });
 
 app.on('window-all-closed', () => {
-  if (isQuitting) {
+  if (allowWindowClose) {
     app.quit();
   }
 });

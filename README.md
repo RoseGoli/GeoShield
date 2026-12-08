@@ -56,8 +56,9 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 ## Key Features
 
-- **One-Click Automatic Protection** — Automatically detects your VPN IP (with multi-provider GeoIP failover: `ipwho.is` → `ipapi.co` → `ip-api.com` → `freeipapi.com`), syncs Windows timezone (`tzutil`), locks hardware Wi-Fi/GPS location fallback, and applies WebRTC, DNS, and IPv6 shields automatically.
-- **Universal VPN Kill Switch (All VPNs Supported)** — Monitors active interfaces every 2 seconds in pure JS (zero idle CPU). Supports **WireGuard, OpenVPN, TAP/Wintun, V2Ray / Xray / v2RayTun, Sing-Box, Clash / Mihomo, Hiddify, Nekoray, Proton VPN, Mullvad, Windscribe, NordVPN, Tailscale, Cloudflare WARP, Cisco AnyConnect, GlobalProtect, SoftEther, Windows IKEv2/L2TP/SSTP**, and any virtual tunnel holding a default route. If your VPN disconnects or stalls, Windows Defender Firewall immediately blocks outbound non-VPN internet while keeping LAN & VPN client reconnects allowed—automatically unlocking once your VPN reconnects.
+- **One-Click Automatic Protection** — Automatically detects your VPN IP (with multi-provider GeoIP failover: `ipwho.is` → `ip.realix.pro` → `ipapi.co` → `ip-api.com` → `freeipapi.com`), syncs Windows timezone (`tzutil`), locks hardware Wi-Fi/GPS location fallback, and applies WebRTC, DNS, and IPv6 shields automatically.
+- **Wi-Fi-Safe Universal VPN Kill Switch** — Monitors active interfaces every 2 seconds in pure JS (zero idle CPU). Supports all Windows VPN protocols & clients. If your VPN drops or stalls, GeoShield blocks browsers, WebRTC STUN, HTTP, and IPv6 on non-VPN adapters **without touching Windows Firewall's global outbound policy**—so Wi-Fi, DHCP, LAN, and VPN client reconnects never break.
+- **Guaranteed Restore on Exit, Crash & PC Shutdown** — Automatically restores original timezone, GeoID, DNS, browser policies, and removes all firewall rules on app quit, Windows shutdown/logoff (`powerMonitor` + `session-end`), and registers a crash-safe `RunOnce` boot recovery script so a sudden power loss never leaves stale rules behind.
 - **Custom Profiles (Max Privacy Default)** — Ships with 2 streamlined profiles (**Max Privacy** active by default with Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync, plus **Balanced**), and lets you create, edit, delete, and activate custom profiles in one click from the main screen or system tray.
 - **In-App Remote Updates from GitHub** — Checks GitHub Releases automatically on launch (or on demand in Settings → *Software Update*), streams new Windows releases with live progress, and self-updates in place without opening a browser or manual installer.
 - **OS-Level WebRTC Leak Prevention + Live STUN Probe** — Writes official Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, and Firefox** and applies Windows Defender Firewall outbound UDP STUN rules (VPN-interface scoped or global Strict mode). Includes a built-in pure Node.js **RFC 5389 UDP STUN client** to detect real WebRTC leaks in real time.
@@ -70,10 +71,10 @@ Turn on the single master power switch—GeoShield automatically detects your VP
 
 ## Download & Installation
 
-1. Go to the **[Latest Release (v1.1.4)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Go to the **[Latest Release (v1.2.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
    - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (no installation required; supports silent in-app self-updates)
-   - **[`GeoShield-Setup-1.1.4.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-1.1.4.exe)** — Full Windows installer with Start Menu & Desktop shortcut
+   - **[`GeoShield-Setup-1.2.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-1.2.0.exe)** — Full Windows installer with Start Menu & Desktop shortcut
 3. Double-click to launch (accept the Windows Administrator UAC prompt for full OS-level Firewall/Timezone/Policy protection).
 
 ### Optional: Load the Browser Companion Extension (Chrome / Edge / Brave)

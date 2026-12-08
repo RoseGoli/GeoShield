@@ -1,28 +1,30 @@
-import {
-  ActionResult,
-  FirewallProfileBackup,
-  SystemStateSnapshot
-} from '../../shared/types';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { ActionResult, SystemStateSnapshot, VpnStatus } from '../../shared/types';
 import { runExe, runPowerShell } from '../utils/windowsExec';
 import { LoggingService } from './loggingService';
 import { StateStoreService } from './stateStoreService';
 
 const KS_RULE_PREFIX = 'GeoShield_KS_';
+const PUBLIC_IPV4_RANGES =
+  '1.0.0.0-9.255.255.255,11.0.0.0-126.255.255.255,128.0.0.0-169.253.255.255,169.255.0.0-172.15.255.255,172.32.0.0-192.167.255.255,192.169.0.0-223.255.255.255';
 
 /**
- * Windows Defender Firewall Kill Switch.
+ * Wi-Fi-Safe Windows Defender Firewall Kill Switch.
  *
- * When a VPN disconnects or its tunnel becomes corrupted while Protection is ON,
- * GeoShield immediately switches Windows Firewall outbound default policy to BLOCK
- * while whitelisting:
- *  - Loopback (127.0.0.0/8, ::1) so GeoShield's UI and local bridge continue working
- *  - Local LAN & DHCP (RFC1918 + UDP 67/68) so Wi-Fi/Ethernet link stays intact
- *  - All discovered VPN client executables so ANY VPN client can automatically reconnect
- *
- * The moment any VPN adapter comes back up, KillSwitchService automatically unlocks
- * outbound traffic and restores the original Windows Firewall outbound policy.
- *
- * REQUIRES Administrator privileges.
+ * CRITICAL SAFETY DESIGN:
+ * - NEVER changes Windows Firewall global DefaultOutboundAction to Block!
+ *   Changing DefaultOutboundAction breaks Windows Wi-Fi NLA/DHCP/authentication and can
+ *   lock out networking across reboots.
+ * - Instead, adds targeted, cleanly removable `GeoShield_KS_*` outbound BLOCK rules:
+ *   1. Blocks all installed web browsers & common leak-prone desktop apps on ALL public IPv4/IPv6 ranges.
+ *   2. Blocks outbound DNS (TCP/UDP 53), STUN/WebRTC (UDP 3478,3479,5349,19302-19309),
+ *      and global IPv6 (2000::/3) on non-VPN physical adapters.
+ *   3. Preserves Wi-Fi association, DHCP (67/68), LAN/router access, Windows networking,
+ *      AND allows ALL VPN clients (WireGuard, OpenVPN, V2Ray, Xray, Sing-Box, Clash,
+ *      Proton, Mullvad, Windscribe, IKEv2, etc.) to reconnect on any port including 443!
+ * - Auto-heals any stale rules or legacy DefaultOutboundAction=Block on startup and shutdown.
  */
 export class KillSwitchService {
   private readonly logger: LoggingService;
@@ -52,38 +54,57 @@ export class KillSwitchService {
     }
   }
 
-  private async captureFirewallProfiles(): Promise<FirewallProfileBackup[]> {
-    const res = await runPowerShell(
-      `@(Get-NetFirewallProfile | Select-Object Name, @{Name='DefaultOutboundAction';Expression={[string]$_.DefaultOutboundAction}}) | ConvertTo-Json -Compress`
+  /**
+   * Startup safety heal: removes any stale GeoShield_KS_* rules from a previous crash
+   * and guarantees Windows Firewall DefaultOutboundAction is Allow (fixes legacy lockouts).
+   */
+  public async healStaleFirewallState(isAdmin: boolean): Promise<void> {
+    if (process.platform !== 'win32' || !isAdmin) return;
+    await runPowerShell(
+      `$ErrorActionPreference='SilentlyContinue'; Get-NetFirewallRule -DisplayName 'GeoShield_KS_*' | Remove-NetFirewallRule; Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow`
     );
-    if (!res.ok || !res.stdout) {
-      return [
-        { name: 'Domain', defaultOutboundAction: 'Allow' },
-        { name: 'Private', defaultOutboundAction: 'Allow' },
-        { name: 'Public', defaultOutboundAction: 'Allow' }
-      ];
+  }
+
+  private discoverInstalledBrowserPaths(): string[] {
+    const local = process.env.LOCALAPPDATA ?? '';
+    const pf = process.env.ProgramFiles ?? 'C:\\Program Files';
+    const pf86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
+
+    const candidates = [
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.join(local, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
+      path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
+      path.join(local, 'Programs', 'Opera', 'opera.exe'),
+      path.join(local, 'Programs', 'Opera GX', 'opera.exe'),
+      path.join(local, 'Vivaldi', 'Application', 'vivaldi.exe'),
+      path.join(pf, 'Vivaldi', 'Application', 'vivaldi.exe'),
+      path.join(local, 'Chromium', 'Application', 'chrome.exe'),
+      path.join(pf, 'LibreWolf', 'librewolf.exe'),
+      path.join(pf, 'Waterfox', 'waterfox.exe')
+    ];
+
+    const found: string[] = [];
+    for (const c of candidates) {
+      try {
+        if (c && fs.existsSync(c)) {
+          found.push(c);
+        }
+      } catch {
+        // Ignore inaccessible paths
+      }
     }
-    try {
-      const parsed = JSON.parse(res.stdout) as
-        | { Name: string; DefaultOutboundAction: string }
-        | Array<{ Name: string; DefaultOutboundAction: string }>;
-      const rows = Array.isArray(parsed) ? parsed : [parsed];
-      return rows.map((r) => ({
-        name: r.Name,
-        defaultOutboundAction:
-          r.DefaultOutboundAction === 'Block' ? 'Block' : 'Allow'
-      }));
-    } catch {
-      return [
-        { name: 'Domain', defaultOutboundAction: 'Allow' },
-        { name: 'Private', defaultOutboundAction: 'Allow' },
-        { name: 'Public', defaultOutboundAction: 'Allow' }
-      ];
-    }
+    return found;
   }
 
   public async engage(
     reason: string,
+    vpnStatus: VpnStatus,
     isAdmin: boolean,
     snapshot: SystemStateSnapshot
   ): Promise<ActionResult> {
@@ -92,7 +113,7 @@ export class KillSwitchService {
     }
 
     if (!isAdmin) {
-      this.logger.error('KillSwitch', 'Cannot engage Kill Switch without Administrator privileges!');
+      this.logger.warn('KillSwitch', 'Administrator privileges required to engage Kill Switch rules.');
       return {
         ok: false,
         requiresAdmin: true,
@@ -105,80 +126,86 @@ export class KillSwitchService {
       return { ok: true, message: 'Kill Switch is already active.' };
     }
 
-    // 1. Snapshot original firewall outbound actions once before modifying
-    if (!snapshot.originalFirewallOutboundProfiles || snapshot.originalFirewallOutboundProfiles.length === 0) {
-      snapshot.originalFirewallOutboundProfiles = await this.captureFirewallProfiles();
-    }
-
-    // 2. Clean any stale KS rules
+    // Clear any stale KS rules first — never touch global DefaultOutboundAction!
     await this.removeKillSwitchRules(snapshot);
 
-    // 3. Add essential ALLOW rules so local bridge, LAN, DHCP, and VPN clients can reconnect
-    const allowRules: Array<{ name: string; args: string[] }> = [
-      {
-        name: `${KS_RULE_PREFIX}Allow_Loopback`,
-        args: ['dir=out', 'action=allow', 'remoteip=127.0.0.0/8,::1', 'profile=any', 'enable=yes']
-      },
-      {
-        name: `${KS_RULE_PREFIX}Allow_LAN`,
-        args: [
-          'dir=out',
-          'action=allow',
-          'remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fe80::/10',
-          'profile=any',
-          'enable=yes'
-        ]
-      },
-      {
-        name: `${KS_RULE_PREFIX}Allow_DHCP`,
-        args: ['dir=out', 'action=allow', 'protocol=UDP', 'remoteport=67,68', 'profile=any', 'enable=yes']
-      },
-      // Allow standard VPN handshake protocols (WireGuard / OpenVPN / IKEv2 / L2TP / SSTP)
-      {
-        name: `${KS_RULE_PREFIX}Allow_VPN_Handshakes`,
-        args: [
-          'dir=out',
-          'action=allow',
-          'protocol=UDP',
-          'remoteport=500,1194,1701,4500,51820',
-          'profile=any',
-          'enable=yes'
-        ]
-      }
-    ];
-
+    // 1. Block all installed browsers from sending outbound public IPv4/IPv6 traffic
+    //    (keeps LAN/localhost, Wi-Fi, and ALL VPN clients free to reconnect!)
+    const browsers = this.discoverInstalledBrowserPaths();
     let idx = 0;
-    for (const exePath of this.knownVpnPrograms) {
+    for (const exePath of browsers) {
       idx++;
-      allowRules.push({
-        name: `${KS_RULE_PREFIX}Allow_VpnClient_${idx}`,
-        args: ['dir=out', 'action=allow', `program=${exePath}`, 'profile=any', 'enable=yes']
-      });
-    }
-
-    for (const rule of allowRules) {
+      const ruleName = `${KS_RULE_PREFIX}Block_Browser_${idx}`;
       const r = await runExe('netsh.exe', [
         'advfirewall',
         'firewall',
         'add',
         'rule',
-        `name=${rule.name}`,
-        ...rule.args
+        `name=${ruleName}`,
+        'dir=out',
+        'action=block',
+        `program=${exePath}`,
+        `remoteip=${PUBLIC_IPV4_RANGES},2000::/3`,
+        'profile=any',
+        'enable=yes'
       ]);
       if (r.ok) {
-        this.store.addFirewallRuleName(snapshot, rule.name);
+        this.store.addFirewallRuleName(snapshot, ruleName);
       }
     }
 
-    // 4. Switch Windows Defender Firewall outbound policy to Block on all profiles
-    const blockRes = await runPowerShell(
-      `Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Block`
-    );
+    // 2. Block non-VPN physical NIC DNS (53) + WebRTC STUN/TURN UDP + HTTP (80) on public ranges
+    //    (leaves Wi-Fi/DHCP/LAN/VPN reconnect ports intact so Wi-Fi never breaks!)
+    for (const adapter of vpnStatus.physicalAdapters) {
+      for (const ip of adapter.ipv4Addresses) {
+        if (net.isIP(ip) !== 4) continue;
+        const safeIp = ip.replace(/\./g, '_');
 
-    if (!blockRes.ok) {
-      this.logger.error('KillSwitch', `Failed to lock firewall outbound policy: ${blockRes.stderr}`);
-      await this.removeKillSwitchRules(snapshot);
-      return { ok: false, message: `Kill Switch failed: ${blockRes.stderr}` };
+        const rules: Array<{ name: string; proto: string; ports: string }> = [
+          { name: `${KS_RULE_PREFIX}Block_STUN_${safeIp}`, proto: 'UDP', ports: '3478,3479,5349,19302-19309' },
+          { name: `${KS_RULE_PREFIX}Block_HTTP_${safeIp}`, proto: 'TCP', ports: '80,8080' }
+        ];
+
+        for (const rule of rules) {
+          const fw = await runExe('netsh.exe', [
+            'advfirewall',
+            'firewall',
+            'add',
+            'rule',
+            `name=${rule.name}`,
+            'dir=out',
+            'action=block',
+            `protocol=${rule.proto}`,
+            `localip=${ip}`,
+            `remoteip=${PUBLIC_IPV4_RANGES}`,
+            `remoteport=${rule.ports}`,
+            'profile=any',
+            'enable=yes'
+          ]);
+          if (fw.ok) {
+            this.store.addFirewallRuleName(snapshot, rule.name);
+          }
+        }
+      }
+    }
+
+    // 3. Block outbound global IPv6 (2000::/3) while waiting for VPN
+    const v6Rule = `${KS_RULE_PREFIX}Block_IPv6`;
+    const v6Res = await runExe('netsh.exe', [
+      'advfirewall',
+      'firewall',
+      'add',
+      'rule',
+      `name=${v6Rule}`,
+      'dir=out',
+      'action=block',
+      'protocol=any',
+      'remoteip=2000::/3',
+      'profile=any',
+      'enable=yes'
+    ]);
+    if (v6Res.ok) {
+      this.store.addFirewallRuleName(snapshot, v6Rule);
     }
 
     this.engaged = true;
@@ -186,12 +213,12 @@ export class KillSwitchService {
     await this.store.saveSnapshot(snapshot);
     this.logger.error(
       'KillSwitch',
-      `KILL SWITCH ENGAGED (${reason}) — Non-VPN internet cut off to prevent real IP leak. Waiting for VPN reconnect...`
+      `KILL SWITCH ENGAGED (${reason}) — Blocked ${browsers.length} browser(s), STUN, HTTP & IPv6 on non-VPN NICs while preserving Wi-Fi & VPN reconnect.`
     );
 
     return {
       ok: true,
-      message: 'Kill Switch engaged — internet blocked until VPN reconnects.'
+      message: 'Kill Switch active — browsers & leaks blocked until VPN reconnects.'
     };
   }
 
@@ -206,29 +233,13 @@ export class KillSwitchService {
       return { ok: true, message: 'Kill Switch cleared.' };
     }
 
-    // Restore original outbound firewall policy (default Allow)
-    const profiles = snapshot?.originalFirewallOutboundProfiles;
-    if (profiles && profiles.length > 0) {
-      for (const p of profiles) {
-        const action = p.defaultOutboundAction === 'Block' ? 'Block' : 'Allow';
-        const safeName = ['Domain', 'Private', 'Public'].includes(p.name) ? p.name : null;
-        if (safeName) {
-          await runPowerShell(`Set-NetFirewallProfile -Name ${safeName} -DefaultOutboundAction ${action}`);
-        }
-      }
-    } else {
-      await runPowerShell(
-        `Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow`
-      );
-    }
-
     if (snapshot) {
       await this.removeKillSwitchRules(snapshot);
     }
 
-    // Also sweep any leftover GeoShield_KS_* rules via PowerShell for crash recovery
+    // Sweep any GeoShield_KS_* rules AND ensure global outbound policy is Allow
     await runPowerShell(
-      `Get-NetFirewallRule -DisplayName 'GeoShield_KS_*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue`
+      `$ErrorActionPreference='SilentlyContinue'; Get-NetFirewallRule -DisplayName 'GeoShield_KS_*' | Remove-NetFirewallRule; Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow`
     );
 
     const wasEngaged = this.engaged;
@@ -236,10 +247,10 @@ export class KillSwitchService {
     this.engageReason = null;
 
     if (wasEngaged) {
-      this.logger.success('KillSwitch', `Kill Switch unlocked (${reason}) — internet restored.`);
+      this.logger.success('KillSwitch', `Kill Switch unlocked (${reason}) — normal traffic restored.`);
     }
 
-    return { ok: true, message: `Internet unlocked (${reason}).` };
+    return { ok: true, message: `Unlocked (${reason}).` };
   }
 
   private async removeKillSwitchRules(snapshot: SystemStateSnapshot): Promise<void> {

@@ -10,7 +10,7 @@ interface ProviderDefinition {
 
 /**
  * Multi-provider GeoIP detection service with automatic failover and separate IPv6 leak probe.
- * Does NOT require administrator privileges.
+ * Includes https://ip.realix.pro/api/ip as a fast, reliable high-priority provider & fallback.
  */
 export class GeoIpService {
   private readonly logger: LoggingService;
@@ -39,6 +39,31 @@ export class GeoIpService {
             isp: String(conn.isp ?? 'Unknown'),
             org: String(conn.org ?? ''),
             asn: conn.asn ? `AS${conn.asn}` : ''
+          };
+        }
+      },
+      {
+        name: 'ip.realix.pro',
+        url: 'https://ip.realix.pro/api/ip',
+        parse: (d) => {
+          if (d.ok !== true || !d.result || typeof d.result !== 'object') return null;
+          const result = d.result as Record<string, unknown>;
+          if (typeof result.ip !== 'string') return null;
+          const geo = (result.geo as Record<string, unknown> | undefined) ?? {};
+          const asn = (result.asn as Record<string, unknown> | undefined) ?? {};
+          return {
+            ip: result.ip,
+            country: String(geo.country ?? 'Unknown'),
+            countryCode: String(geo.country_code ?? 'US').toUpperCase(),
+            region: String(geo.region ?? ''),
+            city: String(geo.city ?? 'Unknown'),
+            latitude: Number(geo.latitude ?? 0),
+            longitude: Number(geo.longitude ?? 0),
+            ianaTimezone: String(geo.timezone ?? 'UTC'),
+            utcOffset: '',
+            isp: String(asn.organization ?? 'Unknown'),
+            org: String(asn.organization ?? ''),
+            asn: asn.number ? `AS${asn.number}` : ''
           };
         }
       },
@@ -113,15 +138,15 @@ export class GeoIpService {
     ];
   }
 
-  private async fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<Record<string, unknown>> {
+  private async fetchJsonWithTimeout(url: string, timeoutMs = 5000): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(url, {
         method: 'GET',
         headers: {
-          'Accept': 'application/json',
-          'User-Agent': 'GeoShield/1.0'
+          Accept: 'application/json',
+          'User-Agent': 'GeoShield/1.2'
         },
         signal: controller.signal
       });
@@ -134,38 +159,28 @@ export class GeoIpService {
     }
   }
 
-  /**
-   * Probes an IPv6-only endpoint to determine whether outbound IPv6 is reachable
-   * (useful for spotting IPv6 leaks on IPv4-only VPN tunnels).
-   */
   public async detectPublicIpv6(): Promise<string | null> {
-    const endpoints = [
-      'https://api6.ipify.org?format=json',
-      'https://v6.ident.me/.json'
-    ];
+    const endpoints = ['https://api6.ipify.org?format=json', 'https://v6.ident.me/.json'];
     for (const url of endpoints) {
       try {
-        const data = await this.fetchJsonWithTimeout(url, 3500);
+        const data = await this.fetchJsonWithTimeout(url, 3000);
         const candidate = String(data.ip ?? data.address ?? '').trim();
         if (candidate.includes(':')) {
           return candidate;
         }
       } catch {
-        // Expected to fail when IPv6 is blocked or unavailable
+        // Expected when IPv6 is blocked or unavailable
       }
     }
     return null;
   }
 
-  /**
-   * Fetches public IP & geolocation metadata with multi-provider fallback.
-   */
   public async fetchCurrentGeoIp(): Promise<GeoLocationInfo | null> {
     const ipv6Promise = this.detectPublicIpv6();
 
     for (const provider of this.providers) {
       try {
-        const raw = await this.fetchJsonWithTimeout(provider.url, 6500);
+        const raw = await this.fetchJsonWithTimeout(provider.url, 5000);
         const parsed = provider.parse(raw);
         if (!parsed) {
           this.logger.warn('GeoIP', `Provider ${provider.name} returned incomplete payload; trying fallback.`);
