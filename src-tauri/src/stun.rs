@@ -157,21 +157,21 @@ async fn probe_single(host: &str, port: u16, timeout_ms: u64) -> StunProbeResult
 }
 
 pub async fn probe_stun_servers(timeout_ms: u64) -> StunProbeResult {
-    let mut last = StunProbeResult {
+    let futs = DEFAULT_STUN_SERVERS
+        .iter()
+        .map(|(host, port)| probe_single(host, *port, timeout_ms));
+    let results = futures_util::future::join_all(futs).await;
+
+    if let Some(hit) = results.iter().find(|r| r.success) {
+        return hit.clone();
+    }
+
+    results.into_iter().next().unwrap_or(StunProbeResult {
         success: false,
         server: "stun.l.google.com:19302".to_string(),
         reflexive_ip: None,
         reflexive_port: None,
         latency_ms: 0,
         error: Some("No STUN server responded".to_string()),
-    };
-
-    for (host, port) in DEFAULT_STUN_SERVERS {
-        let res = probe_single(host, *port, timeout_ms).await;
-        if res.success {
-            return res;
-        }
-        last = res;
-    }
-    last
+    })
 }

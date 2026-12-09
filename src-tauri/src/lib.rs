@@ -61,7 +61,14 @@ async fn set_protection(
     coord: State<'_, Arc<Coordinator>>,
     enabled: bool,
 ) -> Result<ActionResult, String> {
-    Ok(coord.set_protection(enabled).await)
+    let res = coord.set_protection(enabled).await;
+    if enabled {
+        let c = Arc::clone(coord.inner());
+        tauri::async_runtime::spawn(async move {
+            let _ = c.run_leak_test().await;
+        });
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -98,7 +105,12 @@ async fn run_profile(
     coord: State<'_, Arc<Coordinator>>,
     profile_id: String,
 ) -> Result<ActionResult, String> {
-    Ok(coord.run_profile(&profile_id).await)
+    let res = coord.run_profile(&profile_id).await;
+    let c = Arc::clone(coord.inner());
+    tauri::async_runtime::spawn(async move {
+        let _ = c.run_leak_test().await;
+    });
+    Ok(res)
 }
 
 #[tauri::command]

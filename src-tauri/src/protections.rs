@@ -70,19 +70,18 @@ pub async fn apply_timezone(
             Some(current),
         );
     }
-    if !is_admin {
-        return (
-            ActionResult::needs_admin(
-                "Administrator privileges required to change Windows timezone.",
-            ),
-            None,
-        );
-    }
-
+    // Always attempt timezone update (Windows 10/11 often grants SeTimeZonePrivilege even to standard users).
+    // Only report requiresAdmin if setting actually fails while non-admin.
     match crate::timezone::set_system_timezone_reliable(target_win_tz, utc_offset_hint).await {
         Ok(applied) => (
             ActionResult::ok(format!("Timezone changed: \"{}\" -> \"{}\".", current, applied)),
             Some(applied),
+        ),
+        Err(_err) if !is_admin => (
+            ActionResult::needs_admin(
+                "Administrator privileges required to change Windows timezone.",
+            ),
+            None,
         ),
         Err(err) => (ActionResult::err(err), None),
     }
@@ -245,29 +244,40 @@ pub async fn enable_webrtc_protection(
     remove_firewall_rules_matching(snapshot, |r| r.starts_with(WEBRTC_RULE_PREFIX)).await;
 
     if strict_mode || !vpn_status.connected {
-        let rule_name = format!("{}Block_STUN_Global", WEBRTC_RULE_PREFIX);
-        let name_arg = format!("name={}", rule_name);
-        let port_arg = format!("remoteport={}", STUN_UDP_PORTS);
-        let res = run_exe(
-            "netsh.exe",
-            &[
-                "advfirewall",
-                "firewall",
-                "add",
-                "rule",
-                &name_arg,
-                "dir=out",
-                "action=block",
-                "protocol=UDP",
-                &port_arg,
-                "profile=any",
-                "enable=yes",
-            ],
-            4000,
-        )
-        .await;
-        if res.ok {
-            snapshot.add_firewall_rule_name(&rule_name);
+        let mut strict_rules: Vec<(String, &'static str)> = vec![
+            (format!("{}Block_STUN_Global", WEBRTC_RULE_PREFIX), "UDP"),
+            (format!("{}Block_STUN_TCP_Global", WEBRTC_RULE_PREFIX), "TCP"),
+        ];
+        let futs = strict_rules.drain(..).map(|(rule_name, proto)| async move {
+            let name_arg = format!("name={}", rule_name);
+            let proto_arg = format!("protocol={}", proto);
+            let port_arg = format!("remoteport={}", STUN_UDP_PORTS);
+            let res = run_exe(
+                "netsh.exe",
+                &[
+                    "advfirewall",
+                    "firewall",
+                    "add",
+                    "rule",
+                    &name_arg,
+                    "dir=out",
+                    "action=block",
+                    &proto_arg,
+                    &port_arg,
+                    "profile=any",
+                    "enable=yes",
+                ],
+                4000,
+            )
+            .await;
+            if res.ok {
+                Some(rule_name)
+            } else {
+                None
+            }
+        });
+        for added in join_all(futs).await.into_iter().flatten() {
+            snapshot.add_firewall_rule_name(&added);
         }
     } else {
         let mut specs: Vec<(String, String)> = Vec::new();

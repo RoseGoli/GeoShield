@@ -461,7 +461,29 @@ pub fn resolve_best_installed_timezone(
     }
 }
 
+/// Checks whether two Windows timezone IDs are identical or equivalent regional siblings
+/// (e.g. W. Europe Standard Time and Romance Standard Time on a PC that fell back to a sibling).
+pub fn are_equivalent_timezones(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let (sibs_a, _) = regional_siblings_and_offset(a);
+    if sibs_a.iter().any(|s| s.eq_ignore_ascii_case(b)) {
+        return true;
+    }
+    let (sibs_b, _) = regional_siblings_and_offset(b);
+    sibs_b.iter().any(|s| s.eq_ignore_ascii_case(a))
+}
+
 /// Sets Windows system timezone reliably across EVERY Windows 10/11 build, edition, and locale.
+///
+/// Order of methods per verified installed candidate:
+/// 1. `tzutil.exe /s <verified_key>` — official Windows tool that resolves current-year
+///    `Dynamic DST` rules, updates `ActiveTimeBias`, and broadcasts changes cleanly.
+/// 2. PowerShell `Set-TimeZone -Id '<verified_key>'` — fallback if `tzutil.exe` fails on a PC.
+/// 3. Native Win32 `SetDynamicTimeZoneInformation` — last-resort fallback if both tools fail.
+///
+/// After each attempt, verifies `GetDynamicTimeZoneInformation` actually switched to the target!
 /// Returns `Ok(applied_windows_tz_id)` on success or `Err(reason)` on failure.
 pub async fn set_system_timezone_reliable(
     preferred_win_tz: &str,
@@ -470,42 +492,60 @@ pub async fn set_system_timezone_reliable(
     let candidates = resolve_installed_candidates(preferred_win_tz, utc_offset_hint);
     let mut last_err = String::new();
 
+    let verify_applied = |expected: &str| -> bool {
+        get_current_windows_timezone_fast()
+            .map(|cur| cur.eq_ignore_ascii_case(expected))
+            .unwrap_or(false)
+    };
+
     // Try every verified installed candidate on this PC
     for cand in &candidates {
-        // Method 1: Native Win32 SetDynamicTimeZoneInformation (< 1 ms, bypasses tzutil bugs!)
-        #[cfg(windows)]
-        {
-            if set_timezone_native(&cand.raw) {
-                return Ok(cand.key_name.clone());
-            }
-        }
-
-        // Method 2: tzutil.exe /s with exact verified TimeZoneKeyName from this PC
-        let res = run_exe("tzutil.exe", &["/s", &cand.key_name], 3000).await;
-        if res.ok {
+        // Method 1 (Primary): tzutil.exe /s with verified installed TimeZoneKeyName
+        // Properly resolves current-year Dynamic DST & ActiveTimeBias on Windows 10/11!
+        let res = run_exe("tzutil.exe", &["/s", &cand.key_name], 3500).await;
+        if res.ok && verify_applied(&cand.key_name) {
+            broadcast_tz_change();
             return Ok(cand.key_name.clone());
         }
-        last_err = if !res.stderr.is_empty() {
-            res.stderr
-        } else if !res.stdout.is_empty() {
-            res.stdout
-        } else {
-            format!("tzutil rejected \"{}\"", cand.key_name)
-        };
+        if !res.ok {
+            last_err = if !res.stderr.is_empty() {
+                res.stderr
+            } else if !res.stdout.is_empty() {
+                res.stdout
+            } else {
+                format!("tzutil rejected \"{}\"", cand.key_name)
+            };
+        }
 
-        // Method 3: PowerShell Set-TimeZone -Id (handles some Windows builds where tzutil fails)
+        // Method 2: PowerShell Set-TimeZone -Id (handles builds where tzutil fails)
         let ps_cmd = format!(
             "Set-TimeZone -Id '{}'",
             escape_ps_single_quoted(&cand.key_name)
         );
         let ps_res = run_exe(
             "powershell.exe",
-            &["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_cmd],
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_cmd,
+            ],
             5000,
         )
         .await;
-        if ps_res.ok {
+        if ps_res.ok && verify_applied(&cand.key_name) {
+            broadcast_tz_change();
             return Ok(cand.key_name.clone());
+        }
+
+        // Method 3: Native Win32 SetDynamicTimeZoneInformation fallback
+        #[cfg(windows)]
+        {
+            if set_timezone_native(&cand.raw) && verify_applied(&cand.key_name) {
+                return Ok(cand.key_name.clone());
+            }
         }
     }
 
@@ -514,8 +554,9 @@ pub async fn set_system_timezone_reliable(
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || " .-+()/".contains(c))
     {
-        let res = run_exe("tzutil.exe", &["/s", preferred_win_tz], 3000).await;
+        let res = run_exe("tzutil.exe", &["/s", preferred_win_tz], 3500).await;
         if res.ok {
+            broadcast_tz_change();
             return Ok(preferred_win_tz.to_string());
         }
         if last_err.is_empty() {
@@ -538,8 +579,29 @@ pub async fn set_system_timezone_reliable(
     ))
 }
 
-/// Synchronous Win32 timezone restore for shutdown/exit (< 1 ms, zero subprocesses when possible).
+#[cfg(windows)]
+fn broadcast_tz_change() {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendNotifyMessageW, HWND_BROADCAST, WM_SETTINGCHANGE,
+    };
+    let intl: Vec<u16> = OsStr::new("intl").encode_wide().chain(Some(0)).collect();
+    unsafe {
+        SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, intl.as_ptr() as isize);
+    }
+}
+
+#[cfg(not(windows))]
+fn broadcast_tz_change() {}
+
+/// Synchronous timezone restore for shutdown/exit (uses tzutil first for proper Dynamic DST,
+/// with native Win32 fallback).
 pub fn restore_system_timezone_sync(original_tz: &str) {
+    if crate::win_utils::run_exe_sync("tzutil.exe", &["/s", original_tz]) {
+        broadcast_tz_change();
+        return;
+    }
     #[cfg(windows)]
     {
         let installed = enumerate_installed_timezones();
@@ -547,12 +609,9 @@ pub fn restore_system_timezone_sync(original_tz: &str) {
             .iter()
             .find(|t| t.key_name.eq_ignore_ascii_case(original_tz))
         {
-            if set_timezone_native(&found.raw) {
-                return;
-            }
+            let _ = set_timezone_native(&found.raw);
         }
     }
-    crate::win_utils::run_exe_sync("tzutil.exe", &["/s", original_tz]);
 }
 
 #[cfg(test)]

@@ -464,8 +464,9 @@ impl Coordinator {
                 continue;
             }
 
-            // Periodic GeoIP/IP-change check
-            if ticks * 4 >= poll_secs {
+            // Periodic GeoIP/IP-change check (every ~16s when connected so VPN server switches sync fast!)
+            let effective_poll = poll_secs.min(16);
+            if ticks * 4 >= effective_poll {
                 ticks = 0;
                 if enabled && auto_mode && now_connected {
                     if let Some(geo) = fetch_current_geo_ip().await {
@@ -484,8 +485,11 @@ impl Coordinator {
                                 let mut st = self.state.lock().await;
                                 st.last_vpn_ip = Some(geo.ip.clone());
                                 st.geo_ip = Some(geo);
+                                // Invalidate stale STUN result from previous VPN server!
+                                st.leak_report.stun_result = None;
                             }
                             let _ = self.apply_all_active_protections().await;
+                            let _ = self.run_leak_test().await;
                         }
                     }
                 }
@@ -507,8 +511,12 @@ impl Coordinator {
             st.vpn_status = vpn.clone();
             st.last_vpn_connected = vpn.connected;
             if let Some(ref g) = geo {
+                let ip_changed = st.last_vpn_ip.as_deref() != Some(g.ip.as_str());
                 st.last_vpn_ip = Some(g.ip.clone());
                 st.geo_ip = Some(g.clone());
+                if ip_changed {
+                    st.leak_report.stun_result = None;
+                }
             }
             st.active_target = Self::resolve_target(&st.settings, st.geo_ip.as_ref());
             st.waiting_for_vpn = st.settings.protection_enabled && st.settings.auto_mode && !vpn.connected;
@@ -535,6 +543,9 @@ impl Coordinator {
                 result = self.apply_all_active_protections().await;
             }
         }
+
+        // Always run a live leak audit (including fresh STUN probe) on Re-check so no stale STUN IP ever persists
+        let _ = self.run_leak_test().await;
 
         {
             let mut st = self.state.lock().await;
@@ -721,6 +732,8 @@ impl Coordinator {
         {
             let mut st = self.state.lock().await;
             st.snapshot = Some(snap);
+            // Clear stale STUN probe whenever protections / firewall rules were just updated
+            st.leak_report.stun_result = None;
             if let (Some(ref applied), Some(ref mut active)) = (&applied_win_tz, &mut st.active_target) {
                 active.windows_timezone = applied.clone();
             }
@@ -904,7 +917,7 @@ impl Coordinator {
         };
 
         let (stun_res, sys_tz) = tokio::join!(
-            probe_stun_servers(2600),
+            probe_stun_servers(1500),
             protections::get_current_windows_timezone()
         );
         let report = Self::build_leak_report(
@@ -1139,7 +1152,7 @@ impl Coordinator {
                 summary: sys_tz.clone(),
                 details: "No target timezone available yet.".into(),
             },
-            Some(ttz) if sys_tz.eq_ignore_ascii_case(ttz) => LeakVectorStatus {
+            Some(ttz) if crate::timezone::are_equivalent_timezones(&sys_tz, ttz) => LeakVectorStatus {
                 status: ProtectionLevel::Protected,
                 title: "Timezone Sync".into(),
                 summary: "Matched".into(),
