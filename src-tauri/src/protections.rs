@@ -522,11 +522,22 @@ pub async fn engage_kill_switch(
         return ActionResult::needs_admin("Administrator privileges required for Kill Switch.");
     }
 
-    remove_firewall_rules_matching(snapshot, |r| r.starts_with(KS_RULE_PREFIX)).await;
+    // 1. Clear stale KS rules AND temporarily release physical-NIC DNS port-53 & global IPv6 rules
+    //    so VPN clients (V2Ray/Xray/WireGuard/OpenVPN/Proton/Clash/etc.) can ALWAYS resolve their
+    //    VPN server hostname and reconnect over IPv4 or IPv6! DNS/IPv6 shields are automatically
+    //    re-armed the moment the VPN tunnel comes back up.
+    remove_firewall_rules_matching(snapshot, |r| {
+        r.starts_with(KS_RULE_PREFIX)
+            || r.starts_with(DNS_RULE_PREFIX)
+            || r == IPV6_RULE_NAME
+    })
+    .await;
 
     let browsers = discover_installed_browsers();
     let mut rules: Vec<(String, Vec<String>)> = Vec::new();
 
+    // 2. Block all installed web browsers on ALL public IPv4 & IPv6 addresses (all ports)
+    //    so browsing cannot leak your real ISP IP while the VPN is down.
     for (idx, exe_path) in browsers.iter().enumerate() {
         let rule_name = format!("{}Block_Browser_{}", KS_RULE_PREFIX, idx + 1);
         rules.push((
@@ -547,56 +558,35 @@ pub async fn engage_kill_switch(
         ));
     }
 
+    // 3. Block outbound STUN/WebRTC UDP on physical NICs without blocking TCP 80/8080/443 or DNS 53,
+    //    guaranteeing V2Ray/Xray/Clash/Cloudflare-CDN (ports 80/443/8080) & all VPN protocols can reconnect!
     for adapter in &vpn_status.physical_adapters {
         for ip in &adapter.ipv4_addresses {
             if ip.parse::<Ipv4Addr>().is_err() {
                 continue;
             }
             let safe_ip = ip.replace('.', "_");
-            for (suffix, proto, ports) in [
-                ("Block_STUN", "UDP", STUN_UDP_PORTS),
-                ("Block_HTTP", "TCP", "80,8080"),
-            ] {
-                let rule_name = format!("{}{}_{}", KS_RULE_PREFIX, suffix, safe_ip);
-                rules.push((
-                    rule_name.clone(),
-                    vec![
-                        "advfirewall".into(),
-                        "firewall".into(),
-                        "add".into(),
-                        "rule".into(),
-                        format!("name={}", rule_name),
-                        "dir=out".into(),
-                        "action=block".into(),
-                        format!("protocol={}", proto),
-                        format!("localip={}", ip),
-                        format!("remoteip={}", PUBLIC_IPV4_RANGES),
-                        format!("remoteport={}", ports),
-                        "profile=any".into(),
-                        "enable=yes".into(),
-                    ],
-                ));
-            }
+            let rule_name = format!("{}Block_STUN_{}", KS_RULE_PREFIX, safe_ip);
+            rules.push((
+                rule_name.clone(),
+                vec![
+                    "advfirewall".into(),
+                    "firewall".into(),
+                    "add".into(),
+                    "rule".into(),
+                    format!("name={}", rule_name),
+                    "dir=out".into(),
+                    "action=block".into(),
+                    "protocol=UDP".into(),
+                    format!("localip={}", ip),
+                    format!("remoteip={}", PUBLIC_IPV4_RANGES),
+                    format!("remoteport={}", STUN_UDP_PORTS),
+                    "profile=any".into(),
+                    "enable=yes".into(),
+                ],
+            ));
         }
     }
-
-    let v6_rule = format!("{}Block_IPv6", KS_RULE_PREFIX);
-    rules.push((
-        v6_rule.clone(),
-        vec![
-            "advfirewall".into(),
-            "firewall".into(),
-            "add".into(),
-            "rule".into(),
-            format!("name={}", v6_rule),
-            "dir=out".into(),
-            "action=block".into(),
-            "protocol=any".into(),
-            "remoteip=2000::/3".into(),
-            "profile=any".into(),
-            "enable=yes".into(),
-        ],
-    ));
 
     let futs = rules.into_iter().map(|(rule_name, args)| async move {
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -613,7 +603,7 @@ pub async fn engage_kill_switch(
     }
 
     ActionResult::ok(format!(
-        "Kill Switch active — blocked {} browser(s), STUN, HTTP & IPv6 while preserving Wi-Fi.",
+        "Kill Switch active — blocked {} browser(s) & WebRTC STUN while allowing Wi-Fi, DNS & VPN reconnect.",
         browsers.len()
     ))
 }

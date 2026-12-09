@@ -389,7 +389,10 @@ impl Coordinator {
     async fn vpn_watch_loop(self: Arc<Self>) {
         let mut ticks: u64 = 0;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            let ks_active_now = { self.state.lock().await.kill_switch_engaged };
+            // Poll faster (1.5s) while Kill Switch is engaged so VPN reconnects unlock immediately!
+            let sleep_ms = if ks_active_now { 1500 } else { 4000 };
+            tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
             ticks += 1;
 
             let (enabled, auto_mode, ks_enabled, is_busy, poll_secs, was_connected, prev_ks) = {
@@ -436,6 +439,26 @@ impl Coordinator {
                     st.snapshot = Some(snap);
                     st.kill_switch_engaged = true;
                     st.kill_switch_reason = Some("VPN tunnel disconnected".to_string());
+                }
+                self.emit_state().await;
+                continue;
+            } else if enabled && was_connected && !now_connected {
+                // Even with Kill Switch OFF, lift physical-NIC port-53 DNS rules while VPN is down
+                // so the VPN client and OS can always resolve hostnames and reconnect cleanly.
+                let (snap_opt, is_admin) = {
+                    let st = self.state.lock().await;
+                    (st.snapshot.clone(), st.is_admin)
+                };
+                if let Some(mut snap) = snap_opt {
+                    if is_admin {
+                        protections::remove_firewall_rules_matching(&mut snap, |r| {
+                            r.starts_with("GeoShield_DNS_")
+                        })
+                        .await;
+                        self.save_snapshot_sync(&snap);
+                        let mut st = self.state.lock().await;
+                        st.snapshot = Some(snap);
+                    }
                 }
                 self.emit_state().await;
                 continue;

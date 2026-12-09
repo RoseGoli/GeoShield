@@ -1,6 +1,6 @@
 {
   "name": "geoshield",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "description": "Ultra-light native Windows privacy, geo-spoofing, and leak protection desktop app built with Tauri v2 (Rust + WebView2)",
   "scripts": {
     "clean": "node -e \"const fs=require('fs');for(const d of ['dist','dist-ui'])fs.rmSync(d,{recursive:true,force:true});\"",
