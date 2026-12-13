@@ -1,7 +1,7 @@
 <a id="top"></a>
 <div align="center">
   <img src="assets/icon.png" alt="GeoShield Logo" width="104" height="104" />
-  <h1>🛡️ GeoShield</h1>
+  <h1>GeoShield</h1>
   <p><strong>Ultra-Light Native Windows &amp; Linux Privacy, Geo-Spoofing, Zero-ECS DNS/WebRTC Shield &amp; Universal VPN Kill Switch</strong></p>
 
   <!-- Badges -->
