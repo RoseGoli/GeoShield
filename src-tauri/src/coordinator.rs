@@ -1,5 +1,6 @@
 use crate::bridge::LocalBridgeServer;
 use crate::geoip::fetch_current_geo_ip;
+use crate::logger::{redact_user_paths, RotatingFileLogger};
 use crate::models::{
     default_profiles, ActionResult, ActiveLocationTarget, AppSettings, BridgeProfilePayload,
     DashboardState, GeoLocationInfo, LeakReport, LeakVectorStatus, LogEntry, LogSeverity,
@@ -11,7 +12,10 @@ use crate::protections;
 use crate::recovery::RecoveryScriptService;
 use crate::stun::probe_stun_servers;
 use crate::updater::{self, PendingRelease};
-use crate::vpn_detector::{detect_vpn_status, try_detect_vpn_status};
+use crate::vpn_detector::{
+    collect_sanitized_interface_dump, detect_running_vpn_processes, detect_system_proxy_summary,
+    detect_vpn_status, try_detect_vpn_status,
+};
 use crate::win_utils::is_administrator;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -47,6 +51,7 @@ pub struct Coordinator {
     pub settings_path: PathBuf,
     pub snapshot_path: PathBuf,
     pub recovery: RecoveryScriptService,
+    pub file_logger: std::sync::Mutex<RotatingFileLogger>,
     pub state: Mutex<InnerState>,
     pub ops_lock: Mutex<()>,
     pub app_handle: Mutex<Option<AppHandle>>,
@@ -85,6 +90,7 @@ impl Coordinator {
         };
 
         let recovery = RecoveryScriptService::new(base_appdata.clone());
+        let file_logger = RotatingFileLogger::new(&base_appdata);
         let inner = InnerState {
             is_admin,
             is_busy: false,
@@ -111,6 +117,7 @@ impl Coordinator {
             settings_path,
             snapshot_path,
             recovery,
+            file_logger: std::sync::Mutex::new(file_logger),
             state: Mutex::new(inner),
             ops_lock: Mutex::new(()),
             app_handle: Mutex::new(None),
@@ -135,6 +142,10 @@ impl Coordinator {
             category: category.to_string(),
             message: msg,
         };
+
+        if let Ok(logger) = self.file_logger.lock() {
+            logger.append(&entry);
+        }
 
         {
             let mut st = self.state.lock().await;
@@ -617,7 +628,44 @@ impl Coordinator {
             let mut st = self.state.lock().await;
             st.vpn_status = vpn.clone();
             st.last_vpn_connected = vpn.connected;
-            if let Some(ref g) = geo {
+            if vpn.connected {
+            self.add_log(
+                LogSeverity::Info,
+                "VPN",
+                format!(
+                    "Detected VPN adapter \"{}\" ({}) | IPv4={} | {} total adapter(s).",
+                    vpn.adapter_name.as_deref().unwrap_or("unknown"),
+                    vpn.adapter_description.as_deref().unwrap_or("—"),
+                    vpn.vpn_ipv4.as_deref().unwrap_or("none"),
+                    vpn.all_adapters.len()
+                ),
+            )
+            .await;
+        } else {
+            let names: Vec<String> = vpn
+                .all_adapters
+                .iter()
+                .map(|a| format!("{} ({})", a.name, a.description))
+                .collect();
+            let proxy = detect_system_proxy_summary();
+            self.add_log(
+                LogSeverity::Warn,
+                "VPN",
+                format!(
+                    "No VPN tunnel matched across {} adapter(s): [{}] | SystemProxy: {}",
+                    vpn.all_adapters.len(),
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join("; ")
+                    },
+                    proxy
+                ),
+            )
+            .await;
+        }
+
+        if let Some(ref g) = geo {
                 let ip_changed = st.last_vpn_ip.as_deref() != Some(g.ip.as_str());
                 st.last_vpn_ip = Some(g.ip.clone());
                 st.geo_ip = Some(g.clone());
@@ -627,6 +675,43 @@ impl Coordinator {
             }
             st.active_target = Self::resolve_target(&st.settings, st.geo_ip.as_ref());
             st.waiting_for_vpn = st.settings.protection_enabled && st.settings.auto_mode && !vpn.connected;
+        }
+
+        if vpn.connected {
+            self.add_log(
+                LogSeverity::Info,
+                "VPN",
+                format!(
+                    "Detected VPN adapter \"{}\" ({}) | IPv4={} | {} total adapter(s).",
+                    vpn.adapter_name.as_deref().unwrap_or("unknown"),
+                    vpn.adapter_description.as_deref().unwrap_or("—"),
+                    vpn.vpn_ipv4.as_deref().unwrap_or("none"),
+                    vpn.all_adapters.len()
+                ),
+            )
+            .await;
+        } else {
+            let names: Vec<String> = vpn
+                .all_adapters
+                .iter()
+                .map(|a| format!("{} ({})", a.name, a.description))
+                .collect();
+            let proxy = detect_system_proxy_summary();
+            self.add_log(
+                LogSeverity::Warn,
+                "VPN",
+                format!(
+                    "No VPN tunnel matched across {} adapter(s): [{}] | SystemProxy: {}",
+                    vpn.all_adapters.len(),
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join("; ")
+                    },
+                    proxy
+                ),
+            )
+            .await;
         }
 
         if let Some(ref g) = geo {
@@ -1612,6 +1697,9 @@ impl Coordinator {
     }
 
     pub async fn clear_logs(&self) {
+        if let Ok(logger) = self.file_logger.lock() {
+            logger.clear();
+        }
         {
             let mut st = self.state.lock().await;
             st.logs.clear();
@@ -1619,22 +1707,268 @@ impl Coordinator {
         self.emit_state().await;
     }
 
+    async fn query_live_geoshield_firewall_rules() -> String {
+        #[cfg(windows)]
+        {
+            let res = crate::win_utils::run_exe(
+                "powershell.exe",
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Get-NetFirewallRule -DisplayName 'GeoShield_*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty DisplayName",
+                ],
+                4500,
+            )
+            .await;
+            if res.ok {
+                let list: Vec<&str> = res
+                    .stdout
+                    .lines()
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if list.is_empty() {
+                    "none".to_string()
+                } else {
+                    format!("{} rule(s): {}", list.len(), list.join(", "))
+                }
+            } else {
+                format!("(query failed: {})", res.stderr)
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let res = crate::win_utils::run_exe("nft", &["list", "table", "inet", "geoshield"], 3000).await;
+            if res.ok && !res.stdout.is_empty() {
+                res.stdout
+            } else {
+                "none (table inet geoshield not present)".to_string()
+            }
+        }
+    }
+
     pub async fn export_logs(&self) -> ActionResult {
-        let logs_text = {
+        // Collect live diagnostic data concurrently so the exported report is 100% self-contained
+        let (live_vpn, vpn_procs, raw_ifaces, live_fw, sys_tz) = tokio::join!(
+            detect_vpn_status(),
+            detect_running_vpn_processes(),
+            collect_sanitized_interface_dump(),
+            Self::query_live_geoshield_firewall_rules(),
+            protections::get_current_windows_timezone(),
+        );
+        let sys_proxy = detect_system_proxy_summary();
+        let sys_geo = protections::get_current_geo_id();
+        let sys_loc = protections::get_current_locale();
+
+        let (snapshot_section, mem_logs) = {
             let st = self.state.lock().await;
-            st.logs
+            let s = &st.settings;
+            let geo_line = match &st.geo_ip {
+                Some(g) => format!(
+                    "{} ({}, {} | {} | offset={}) via {} | ipv6={} | isp={}",
+                    g.ip,
+                    g.city,
+                    g.country_code,
+                    g.iana_timezone,
+                    g.utc_offset,
+                    g.provider,
+                    g.ipv6.as_deref().unwrap_or("none"),
+                    g.isp
+                ),
+                None => "none".to_string(),
+            };
+            let target_line = match &st.active_target {
+                Some(t) => format!(
+                    "source={} | {}, {} | iana={} | winTz={} | geoId={} | locale={}",
+                    t.source,
+                    t.city,
+                    t.country_code,
+                    t.iana_timezone,
+                    t.windows_timezone,
+                    t.windows_geo_id,
+                    t.locale
+                ),
+                None => "none".to_string(),
+            };
+            let tracked_fw = match &st.snapshot {
+                Some(snap) => format!(
+                    "{} rule(s): [{}]",
+                    snap.created_firewall_rules.len(),
+                    snap.created_firewall_rules.join(", ")
+                ),
+                None => "no active snapshot".to_string(),
+            };
+            let stun_summary = match &st.leak_report.stun_result {
+                Some(sr) => format!(
+                    "success={} server={} ip={} latency={}ms err={}",
+                    sr.success,
+                    sr.server,
+                    sr.reflexive_ip.as_deref().unwrap_or("none"),
+                    sr.latency_ms,
+                    sr.error.as_deref().unwrap_or("none")
+                ),
+                None => "not run".to_string(),
+            };
+
+            let mut adapter_lines = Vec::new();
+            for a in &live_vpn.all_adapters {
+                adapter_lines.push(format!(
+                    "  - [{}] name=\"{}\" | desc=\"{}\" | ipv4=[{}] | ipv6=[{}] | dns=[{}] | reason=\"{}\"",
+                    if a.is_vpn { "VPN" } else { "PHYS" },
+                    a.name,
+                    a.description,
+                    a.ipv4_addresses.join(","),
+                    a.ipv6_addresses.join(","),
+                    a.dns_servers.join(","),
+                    a.vpn_reason.as_deref().unwrap_or("none")
+                ));
+            }
+            if adapter_lines.is_empty() {
+                adapter_lines.push("  (no active adapters with IP detected)".to_string());
+            }
+
+            let header = format!(
+                concat!(
+                    "========================================================================\r\n",
+                    "GeoShield Diagnostic Report\r\n",
+                    "========================================================================\r\n",
+                    "GeneratedAt : {}\r\n",
+                    "AppVersion  : {}\r\n",
+                    "OS / Arch   : {} / {}\r\n",
+                    "Admin/Root  : {}\r\n",
+                    "SystemTZ    : {}\r\n",
+                    "SystemGeoID : {:?}\r\n",
+                    "SystemLocale: {:?}\r\n",
+                    "Bridge      : running={} ({})\r\n",
+                    "\r\n--- Settings & State ---\r\n",
+                    "Protection  : enabled={} | autoMode={} | waitingForVpn={}\r\n",
+                    "KillSwitch  : enabled={} | engaged={} | reason={}\r\n",
+                    "Shields     : location={} | timezone={} | locale={} | webrtc={} (strict={}) | dns={} | blockIpv6={}\r\n",
+                    "ActiveProf  : {}\r\n",
+                    "\r\n--- GeoIP & Target ---\r\n",
+                    "GeoIP       : {}\r\n",
+                    "Target      : {}\r\n",
+                    "\r\n--- VPN Detection & Network Diagnostics ---\r\n",
+                    "VPN Status  : connected={} | adapter=\"{}\" | desc=\"{}\" | vpn_ipv4={} | vpn_ipv6={} | vpn_dns=[{}]\r\n",
+                    "SystemProxy : {}\r\n",
+                    "VPN Procs   : {}\r\n",
+                    "Parsed Adapters ({}):\r\n{}\r\n",
+                    "\r\nSanitized OS Interface Dump:\r\n{}\r\n",
+                    "\r\n--- Leak Audit & Firewall ---\r\n",
+                    "Overall     : {:?}\r\n",
+                    "VPN         : {:?} — {} ({})\r\n",
+                    "WebRTC/STUN : {:?} — {} ({}) | STUN: {}\r\n",
+                    "DNS         : {:?} — {} ({})\r\n",
+                    "IPv6        : {:?} — {} ({})\r\n",
+                    "Timezone    : {:?} — {} ({})\r\n",
+                    "Tracked FW  : {}\r\n",
+                    "Live OS FW  : {}\r\n"
+                ),
+                chrono::Utc::now().to_rfc3339(),
+                crate::models::APP_VERSION,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                st.is_admin,
+                sys_tz,
+                sys_geo,
+                sys_loc,
+                st.bridge.is_running(),
+                st.bridge.url(),
+                s.protection_enabled,
+                s.auto_mode,
+                st.waiting_for_vpn,
+                s.kill_switch_enabled,
+                st.kill_switch_engaged,
+                st.kill_switch_reason.as_deref().unwrap_or("none"),
+                s.location_spoofing_enabled,
+                s.timezone_spoofing_enabled,
+                s.locale_sync_enabled,
+                s.webrtc_protection_enabled,
+                s.webrtc_strict_mode,
+                s.dns_ip_protection_enabled,
+                s.block_ipv6_leak,
+                s.active_profile_id.as_deref().unwrap_or("none"),
+                geo_line,
+                target_line,
+                live_vpn.connected,
+                live_vpn.adapter_name.as_deref().unwrap_or("none"),
+                live_vpn.adapter_description.as_deref().unwrap_or("none"),
+                live_vpn.vpn_ipv4.as_deref().unwrap_or("none"),
+                live_vpn.vpn_ipv6.as_deref().unwrap_or("none"),
+                live_vpn.vpn_dns_servers.join(","),
+                sys_proxy,
+                if vpn_procs.is_empty() {
+                    "none".to_string()
+                } else {
+                    vpn_procs.join(", ")
+                },
+                live_vpn.all_adapters.len(),
+                adapter_lines.join("\r\n"),
+                raw_ifaces.replace('\n', "\r\n"),
+                st.leak_report.overall,
+                st.leak_report.vpn.status,
+                st.leak_report.vpn.summary,
+                st.leak_report.vpn.details,
+                st.leak_report.webrtc.status,
+                st.leak_report.webrtc.summary,
+                st.leak_report.webrtc.details,
+                stun_summary,
+                st.leak_report.dns.status,
+                st.leak_report.dns.summary,
+                st.leak_report.dns.details,
+                st.leak_report.ipv6.status,
+                st.leak_report.ipv6.summary,
+                st.leak_report.ipv6.details,
+                st.leak_report.timezone.status,
+                st.leak_report.timezone.summary,
+                st.leak_report.timezone.details,
+                tracked_fw,
+                live_fw.replace('\n', "\r\n"),
+            );
+
+            let mem: Vec<String> = st
+                .logs
                 .iter()
                 .map(|l| format!("[{}] [{:?}] [{}] {}", l.timestamp, l.severity, l.category, l.message))
-                .collect::<Vec<_>>()
-                .join("\r\n")
+                .collect();
+            (header, mem)
         };
 
+        // Read bounded rotated disk logs (up to last 450 lines across geoshield.prev.log + geoshield.log)
+        let disk_logs = self
+            .file_logger
+            .lock()
+            .map(|l| l.read_recent_lines())
+            .unwrap_or_default();
+        let final_logs = if !disk_logs.is_empty() {
+            disk_logs
+        } else {
+            mem_logs
+        };
+
+        let raw_report = format!(
+            "{}\r\n--- Activity Log ({} entries; rotated max 512 KB on disk, 7-day retention) ---\r\n{}\r\n",
+            snapshot_section,
+            final_logs.len(),
+            final_logs.join("\r\n")
+        );
+        let safe_report = redact_user_paths(&raw_report);
+
         let export_dir = dirs::desktop_dir().unwrap_or_else(|| self.data_dir.clone());
-        let filename = format!("GeoShield-Logs-{}.txt", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+        let filename = format!(
+            "GeoShield-Diagnostics-{}.txt",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        );
         let path = export_dir.join(&filename);
-        match std::fs::write(&path, logs_text) {
-            Ok(_) => ActionResult::ok(format!("Exported logs to {}", path.to_string_lossy())),
-            Err(e) => ActionResult::err(format!("Failed to export logs: {}", e)),
+        match std::fs::write(&path, safe_report) {
+            Ok(_) => {
+                crate::win_utils::reveal_file(&path);
+                ActionResult::ok(format!("Saved diagnostic report: {}", filename))
+            }
+            Err(e) => ActionResult::err(format!("Failed to export diagnostics: {}", e)),
         }
     }
 }

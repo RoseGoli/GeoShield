@@ -39,18 +39,44 @@ const VPN_KEYWORDS: &[&str] = &[
     "pptp",
     "wan miniport",
     "v2ray",
+    "v2raytun",
+    "v2box",
     "sing-box",
     "singbox",
+    "throne",
     "clash",
+    "flclash",
     "mihomo",
+    "metatun",
     "hiddify",
+    "hidify",
     "nekoray",
     "nekobox",
+    "karing",
+    "happ",
+    "oblivion",
+    "bepass",
+    "mahsa",
+    "psiphon",
+    "lantern",
     "amnezia",
     "xray",
     "outline",
     "adguard",
     "shadowsocks",
+    "purevpn",
+    "tunnelbear",
+    "hotspot",
+    "astrill",
+    "torguard",
+    "airvpn",
+    "netbird",
+    "zscaler",
+    "netskope",
+    "twingate",
+    "checkpoint",
+    "sophos",
+    "sonicwall",
     "vpn",
     "tun",
 ];
@@ -244,21 +270,46 @@ fn parse_ipconfig_all(output: &str) -> Vec<NetworkAdapterSummary> {
             .to_lowercase();
         let val = trimmed[idx + 1..].trim();
 
-        if key == "media state" && val.to_lowercase().contains("disconnected") {
+        if (key == "media state" || key == "medienstatus" || key.contains("media"))
+            && (val.to_lowercase().contains("disconnected")
+                || val.to_lowercase().contains("getrennt")
+                || val.to_lowercase().contains("отключен"))
+        {
             media_disconnected = true;
-        } else if key == "description" {
+        } else if key == "description"
+            || key == "beschreibung"
+            || key == "описание"
+            || key == "açıklama"
+            || key == "descripción"
+        {
             description = val.to_string();
-        } else if key == "ipv4 address" || key == "ip address" {
+        } else if key == "ipv4 address"
+            || key == "ip address"
+            || key.contains("ipv4")
+            || key == "ip-adresse"
+            || key == "ip adresi"
+        {
             let ip = clean_ip(val);
-            if !ip.is_empty() && !ip.starts_with("169.254.") && ip != "127.0.0.1" {
+            if !ip.is_empty()
+                && ip.parse::<std::net::Ipv4Addr>().is_ok()
+                && !ip.starts_with("169.254.")
+                && ip != "127.0.0.1"
+            {
                 ipv4.push(ip);
             }
-        } else if key == "ipv6 address" || key == "temporary ipv6 address" {
+        } else if key == "ipv6 address"
+            || key == "temporary ipv6 address"
+            || (key.contains("ipv6") && !key.contains("link-local") && !key.contains("verbindungslokal"))
+        {
             let ip = clean_ip(val);
-            if !ip.is_empty() && !ip.to_lowercase().starts_with("fe80:") && ip != "::1" {
+            if !ip.is_empty()
+                && ip.parse::<std::net::Ipv6Addr>().is_ok()
+                && !ip.to_lowercase().starts_with("fe80:")
+                && ip != "::1"
+            {
                 ipv6.push(ip);
             }
-        } else if key == "dns servers" {
+        } else if key == "dns servers" || key.contains("dns-server") || key.contains("dns sunuc") {
             in_dns_block = true;
             let ip = clean_ip(val);
             if !ip.is_empty() && !dns.contains(&ip) {
@@ -467,5 +518,208 @@ fn finalize_vpn_status(all_adapters: Vec<NetworkAdapterSummary>, now: String) ->
         physical_adapters,
         all_adapters,
         checked_at: now,
+    }
+}
+
+/// Known VPN / Proxy process names (used ONLY for privacy-safe diagnostic reports — never logs unrelated apps).
+const DIAGNOSTIC_VPN_PROCESS_KEYWORDS: &[&str] = &[
+    "v2ray",
+    "xray",
+    "sing-box",
+    "singbox",
+    "throne",
+    "nekoray",
+    "nekobox",
+    "clash",
+    "flclash",
+    "mihomo",
+    "hiddify",
+    "karing",
+    "happ",
+    "oblivion",
+    "bepass",
+    "psiphon",
+    "lantern",
+    "wireguard",
+    "openvpn",
+    "proton",
+    "mullvad",
+    "nord",
+    "expressvpn",
+    "surfshark",
+    "windscribe",
+    "warp",
+    "cloudflare",
+    "tailscale",
+    "zerotier",
+    "outline",
+    "amnezia",
+    "adguard",
+    "shadowsocks",
+    "ss-local",
+    "trojan",
+    "tun2socks",
+    "anyconnect",
+    "forticlient",
+    "globalprotect",
+    "purevpn",
+    "tunnelbear",
+    "hotspot",
+    "netbird",
+];
+
+/// Returns active OS System Proxy configuration (reveals if user's VPN runs in HTTP/SOCKS Proxy mode instead of TUN).
+#[cfg(windows)]
+pub fn detect_system_proxy_summary() -> String {
+    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    let enabled = crate::win_utils::query_registry_value(key, "ProxyEnable")
+        .value_data
+        .unwrap_or_else(|| "0".to_string());
+    let server = crate::win_utils::query_registry_value(key, "ProxyServer")
+        .value_data
+        .unwrap_or_default();
+    let pac = crate::win_utils::query_registry_value(key, "AutoConfigURL")
+        .value_data
+        .unwrap_or_default();
+    format!(
+        "ProxyEnable={} | ProxyServer=\"{}\" | AutoConfigURL=\"{}\"",
+        enabled,
+        if server.is_empty() { "none" } else { &server },
+        if pac.is_empty() { "none" } else { &pac }
+    )
+}
+
+#[cfg(not(windows))]
+pub fn detect_system_proxy_summary() -> String {
+    let mut parts = Vec::new();
+    for k in ["http_proxy", "https_proxy", "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.trim().is_empty() {
+                parts.push(format!("{}={}", k, v.trim()));
+            }
+        }
+    }
+    if parts.is_empty() {
+        "none (env)".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+/// Lists ONLY running known VPN/proxy process names (zero personal/unrelated apps logged).
+pub async fn detect_running_vpn_processes() -> Vec<String> {
+    let mut matched = Vec::new();
+    #[cfg(windows)]
+    {
+        let out = run_exe("tasklist.exe", &["/FO", "CSV", "/NH"], 3000).await;
+        if out.ok {
+            for line in out.stdout.lines() {
+                if let Some(first_col) = line.split(',').next() {
+                    let proc_name = first_col.trim().trim_matches('"');
+                    let lower = proc_name.to_lowercase();
+                    if DIAGNOSTIC_VPN_PROCESS_KEYWORDS
+                        .iter()
+                        .any(|kw| lower.contains(kw))
+                        && !matched.iter().any(|m: &String| m.eq_ignore_ascii_case(proc_name))
+                    {
+                        matched.push(proc_name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                    let proc_name = comm.trim();
+                    let lower = proc_name.to_lowercase();
+                    if DIAGNOSTIC_VPN_PROCESS_KEYWORDS
+                        .iter()
+                        .any(|kw| lower.contains(kw))
+                        && !matched.iter().any(|m: &String| m.eq_ignore_ascii_case(proc_name))
+                    {
+                        matched.push(proc_name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    matched.sort();
+    matched
+}
+
+/// Collects a compact, sanitized raw interface summary (no MAC addresses, no PC hostnames)
+/// so undetected VPN adapters or non-English Windows `ipconfig` labels can be diagnosed instantly.
+pub async fn collect_sanitized_interface_dump() -> String {
+    #[cfg(windows)]
+    {
+        let res = run_exe("ipconfig.exe", &["/all"], 4000).await;
+        if !res.ok || res.stdout.is_empty() {
+            return format!("(ipconfig /all unavailable: {})", res.stderr);
+        }
+        let mut lines = Vec::new();
+        for raw in res.stdout.lines() {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            // Adapter section header
+            if !raw.starts_with(' ') && !raw.starts_with('\t') && t.ends_with(':') {
+                if !t.to_lowercase().contains("ip configuration") {
+                    lines.push(format!("\n  {}", t));
+                }
+                continue;
+            }
+            let lower = t.to_lowercase();
+            // Skip privacy-sensitive lines (MAC / Host Name / Suffix / Lease)
+            if lower.contains("physical address")
+                || lower.contains("physische adresse")
+                || lower.contains("host name")
+                || lower.contains("hostname")
+                || lower.contains("dns suffix")
+                || lower.contains("dhcpv6")
+                || lower.contains("lease")
+            {
+                continue;
+            }
+            // Keep adapter description, media state, IPv4, IPv6, gateway, DNS
+            if lower.contains("description")
+                || lower.contains("beschreibung")
+                || lower.contains("описание")
+                || lower.contains("media state")
+                || lower.contains("medienstatus")
+                || lower.contains("ipv4")
+                || lower.contains("ipv6")
+                || lower.contains("default gateway")
+                || lower.contains("standardgateway")
+                || lower.contains("dns server")
+            {
+                lines.push(format!("    {}", t));
+            }
+        }
+        if lines.is_empty() {
+            "(no adapters parsed)".to_string()
+        } else {
+            lines.join("\n")
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let res = run_exe("ip", &["-brief", "addr"], 3000).await;
+        if res.ok && !res.stdout.is_empty() {
+            res.stdout
+                .lines()
+                .map(|l| format!("  {}", l))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            format!("(ip -brief addr unavailable: {})", res.stderr)
+        }
     }
 }

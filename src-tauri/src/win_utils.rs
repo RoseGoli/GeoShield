@@ -287,6 +287,25 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Highlights an exported file in Windows Explorer (`/select,`) or opens its folder on Linux.
+pub fn reveal_file(path: &Path) {
+    #[cfg(windows)]
+    {
+        let arg = format!("/select,{}", path.to_string_lossy());
+        let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "linux")))]
+    {
+        let _ = path;
+    }
+}
+
 #[cfg(windows)]
 pub fn escape_ps_single_quoted(val: &str) -> String {
     val.replace('\'', "''")

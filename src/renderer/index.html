@@ -304,7 +304,7 @@
         <div class="panel settings-card update-card">
           <div class="update-top">
             <div class="setting-copy">
-              <span class="setting-name">GeoShield <span id="valAppVersion" class="ver-badge">v2.5.0</span></span>
+              <span class="setting-name">GeoShield <span id="valAppVersion" class="ver-badge">v2.6.0</span></span>
               <span id="valUpdateMsg" class="setting-desc">Checking GitHub Releases...</span>
             </div>
           </div>
@@ -485,10 +485,14 @@
             <button id="btnRestoreOriginal" class="btn btn-danger">Restore Defaults</button>
           </div>
 
+          <button id="btnExportDiagnostics" class="btn btn-outline btn-full" title="Save compact diagnostic report (VPN adapters, proxy, firewall & logs) to Desktop">
+            Export Diagnostic Report
+          </button>
+
           <details class="log-drawer">
             <summary>Activity Log</summary>
             <div class="log-tools">
-              <button id="btnExportLogs" class="text-btn accent-link">Export</button>
+              <button id="btnExportLogs" class="text-btn accent-link">Export Report</button>
               <button id="btnClearLogs" class="text-btn">Clear</button>
             </div>
             <div id="logContainer" class="log-box mono"></div>

@@ -2,6 +2,7 @@ mod bridge;
 mod coordinator;
 mod geo_data;
 mod geoip;
+mod logger;
 mod models;
 mod presets;
 #[cfg(windows)]

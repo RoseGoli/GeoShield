@@ -1076,10 +1076,18 @@
         renderLogs(currentState.logs);
       }
     });
-    byId<HTMLButtonElement>('btnExportLogs').addEventListener('click', async () => {
-      const res = await window.geoShield.exportLogs();
-      showToast(res.message);
-    });
+    const handleExportDiagnostics = async (): Promise<void> => {
+      const btn = byId<HTMLButtonElement>('btnExportDiagnostics');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await window.geoShield.exportLogs();
+        showToast(res.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+    byId<HTMLButtonElement>('btnExportLogs').addEventListener('click', handleExportDiagnostics);
+    byId<HTMLButtonElement>('btnExportDiagnostics')?.addEventListener('click', handleExportDiagnostics);
   }
 
   async function init(): Promise<void> {

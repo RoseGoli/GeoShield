@@ -1,6 +1,6 @@
 [package]
 name = "geoshield"
-version = "2.5.0"
+version = "2.6.0"
 description = "Ultra-light native Windows & Linux privacy, geo-spoofing, WebRTC/DNS/IPv6 leak shield & universal VPN Kill Switch"
 authors = ["GeoShield"]
 edition = "2021"
