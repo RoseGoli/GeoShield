@@ -64,7 +64,7 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 - **Custom Profiles (Max Privacy Default)** — Includes **Max Privacy** (active by default: Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync) and **Balanced**, with full CRUD, drag-and-drop & arrow reordering, and quick switching from the main view or system tray.
 - **Instant Atomic In-Place Updates** — Checks GitHub Releases directly inside the app, validates the binary (`MZ` on Windows, `ELF` on Linux AppImage), atomically swaps the executable in-place (zero uninstall/reinstall and auto-syncs Windows Installed Apps `DisplayVersion`), and relaunches cleanly.
 - **OS-Level WebRTC & Location Sensor Lockdown + Native Rust STUN Probe** — Writes Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, Vivaldi, Opera, and Firefox**, locks all Windows Location consent & `LocationAndSensors` layers (including `NonPackaged` Win32 browser access & Firefox Windows location provider), enforces Windows Firewall UDP/TCP STUN blocks, and includes a built-in native Rust **RFC 5389 UDP STUN client**.
-- **DNS & IPv6 Leak Prevention** — Disables Windows **Smart Multi-Homed Name Resolution**, blocks outbound TCP/UDP port `53` on physical non-VPN adapters, optionally blocks global IPv6 (`2000::/3`) on IPv4-only VPNs, and flushes the DNS cache.
+- **DNS & IPv6 Leak Prevention (Zero VPN/App Starvation)** — Disables Windows **Smart Multi-Homed Name Resolution**, blocks browser outbound TCP/UDP port `53` on physical non-VPN adapters (without starving TUN VPN clients like `throne-tun`/`sing-box`/`v2ray`/`Clash` or desktop apps like Telegram after DNS TTL expiry), blocks global IPv6 (`2000::/3`) strictly while connected to an IPv4-only VPN, and auto-refreshes rules on DHCP IP renewal.
 - **Full-Parity Browser Companion Extension (`v2.3.0`)** — Manifest V3 extension (`browser-companion/`) running in `world: "MAIN"` at `document_start` over a localhost-only bridge (`127.0.0.1:47821`): deterministic brand-compliant `navigator.geolocation` + `permissions.query`, full ICU-consistent `Intl.DateTimeFormat` + `Date.prototype` getters/formatters + `document.lastModified`, `navigator.language(s)` + `Intl.*` + MV3 `Accept-Language` HTTP header alignment, strict `RTCPeerConnection` + `getStats()` scrubbing, and native `Function.prototype.toString` masking.
 - **Run as Administrator by Default** — Embeds `requireAdministrator` in the Windows manifest so double-clicking prompts UAC cleanly for full OS-level Timezone, Firewall, and Registry protection.
 
@@ -72,14 +72,14 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 
 ## Download & Installation
 
-1. Open the **[Latest Release (v2.4.1)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Open the **[Latest Release (v2.5.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Choose your platform:
    - **Windows 10 / 11 (x64):**
      - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**~5.3 MB**, no install required, instant in-place updates)
-     - **[`GeoShield-Setup-2.4.1.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.4.1.exe)** — Lightweight Windows installer (**~3.9 MB**) with Start Menu & Desktop shortcut
+     - **[`GeoShield-Setup-2.5.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.5.0.exe)** — Lightweight Windows installer (**~3.9 MB**) with Start Menu & Desktop shortcut
    - **Linux (x86_64):**
      - **[`GeoShield-Linux-x86_64.AppImage`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-x86_64.AppImage)** — Portable universal Linux AppImage (`chmod +x` and run; supports instant in-place updates & `pkexec` elevation)
-     - **[`GeoShield-Linux-2.4.1-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.4.1-amd64.deb)** — Native Debian/Ubuntu/Mint/Pop!_OS package (`sudo apt install ./GeoShield-Linux-2.4.1-amd64.deb`)
+     - **[`GeoShield-Linux-2.5.0-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.5.0-amd64.deb)** — Native Debian/Ubuntu/Mint/Pop!_OS package (`sudo apt install ./GeoShield-Linux-2.5.0-amd64.deb`)
 3. Launch GeoShield and approve elevation (UAC on Windows / Polkit `pkexec` on Linux) for full OS-level Timezone, Firewall (`netsh`/`nftables`), and Browser Policy protection.
 
 ### Optional: Browser Companion Extension (Chrome / Edge / Brave)

@@ -11,7 +11,7 @@ use crate::protections;
 use crate::recovery::RecoveryScriptService;
 use crate::stun::probe_stun_servers;
 use crate::updater::{self, PendingRelease};
-use crate::vpn_detector::detect_vpn_status;
+use crate::vpn_detector::{detect_vpn_status, try_detect_vpn_status};
 use crate::win_utils::is_administrator;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -48,6 +48,7 @@ pub struct Coordinator {
     pub snapshot_path: PathBuf,
     pub recovery: RecoveryScriptService,
     pub state: Mutex<InnerState>,
+    pub ops_lock: Mutex<()>,
     pub app_handle: Mutex<Option<AppHandle>>,
 }
 
@@ -111,6 +112,7 @@ impl Coordinator {
             snapshot_path,
             recovery,
             state: Mutex::new(inner),
+            ops_lock: Mutex::new(()),
             app_handle: Mutex::new(None),
         })
     }
@@ -390,8 +392,19 @@ impl Coordinator {
         });
     }
 
+    fn physical_ip_signature(vpn: &VpnStatus) -> String {
+        let mut ips: Vec<String> = vpn
+            .physical_adapters
+            .iter()
+            .flat_map(|a| a.ipv4_addresses.iter().cloned())
+            .collect();
+        ips.sort();
+        ips.join(",")
+    }
+
     async fn vpn_watch_loop(self: Arc<Self>) {
         let mut ticks: u64 = 0;
+        let mut last_phys_sig = String::new();
         loop {
             let ks_active_now = { self.state.lock().await.kill_switch_engaged };
             // Poll faster (1.5s) while Kill Switch is engaged so VPN reconnects unlock immediately!
@@ -416,16 +429,57 @@ impl Coordinator {
                 continue;
             }
 
-            let vpn = detect_vpn_status().await;
-            let now_connected = vpn.connected;
+            // Use fallible detection so a transient ipconfig/ip timeout on sleep-wake or CPU spike
+            // NEVER falsely triggers the Kill Switch!
+            let Ok(mut vpn) = try_detect_vpn_status().await else {
+                continue;
+            };
+            let mut now_connected = vpn.connected;
 
+            // 2-step confirmation debounce before declaring a VPN drop:
+            // prevents false-positive Kill Switch triggers during brief 1s VPN tunnel rekeys!
+            if enabled && was_connected && !now_connected {
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                match try_detect_vpn_status().await {
+                    Ok(confirm_vpn) => {
+                        vpn = confirm_vpn;
+                        now_connected = vpn.connected;
+                    }
+                    Err(_) => continue,
+                }
+            }
+
+            let cur_phys_sig = Self::physical_ip_signature(&vpn);
             {
                 let mut st = self.state.lock().await;
                 st.vpn_status = vpn.clone();
                 st.last_vpn_connected = now_connected;
             }
 
-            // VPN dropped while protection + kill switch active!
+            // SELF-HEALING INVARIANT: Whenever VPN IS connected while Kill Switch is still engaged
+            // (even if `was_connected` was already true due to a concurrent refresh/wake!), ALWAYS
+            // immediately unlock Kill Switch so browsers can NEVER stay stuck blocked!
+            if now_connected && prev_ks {
+                self.add_log(
+                    LogSeverity::Success,
+                    "VPN",
+                    format!(
+                        "VPN active ({}) — unlocking Kill Switch & restoring full access.",
+                        vpn.adapter_name.as_deref().unwrap_or("tunnel")
+                    ),
+                )
+                .await;
+                let _ = self.unlock_kill_switch().await;
+                last_phys_sig = cur_phys_sig;
+                if enabled {
+                    let _ = self.refresh_all(true).await;
+                } else {
+                    self.emit_state().await;
+                }
+                continue;
+            }
+
+            // Confirmed VPN drop while protection active!
             if enabled && ks_enabled && was_connected && !now_connected && !prev_ks {
                 self.add_log(
                     LogSeverity::Error,
@@ -433,62 +487,88 @@ impl Coordinator {
                     "VPN tunnel dropped unexpectedly! Engaging Wi-Fi-safe Kill Switch.",
                 )
                 .await;
-                let mut snap = self.ensure_snapshot().await;
-                let is_admin = { self.state.lock().await.is_admin };
-                let res = protections::engage_kill_switch(&vpn, is_admin, &mut snap).await;
-                if res.ok {
-                    self.save_snapshot_sync(&snap);
-                    self.recovery.write_and_arm(&snap, is_admin);
-                    let mut st = self.state.lock().await;
-                    st.snapshot = Some(snap);
-                    st.kill_switch_engaged = true;
-                    st.kill_switch_reason = Some("VPN tunnel disconnected".to_string());
+                {
+                    let _ops = self.ops_lock.lock().await;
+                    let mut snap = self.ensure_snapshot().await;
+                    let is_admin = { self.state.lock().await.is_admin };
+                    let res = protections::engage_kill_switch(&vpn, is_admin, &mut snap).await;
+                    if res.ok {
+                        self.save_snapshot_sync(&snap);
+                        self.recovery.write_and_arm(&snap, is_admin);
+                        let mut st = self.state.lock().await;
+                        st.snapshot = Some(snap);
+                        st.kill_switch_engaged = true;
+                        st.kill_switch_reason = Some("VPN tunnel disconnected".to_string());
+                    }
                 }
                 self.emit_state().await;
                 continue;
             } else if enabled && was_connected && !now_connected {
-                // Even with Kill Switch OFF, lift physical-NIC port-53 DNS rules while VPN is down
-                // so the VPN client and OS can always resolve hostnames and reconnect cleanly.
-                let (snap_opt, is_admin) = {
-                    let st = self.state.lock().await;
-                    (st.snapshot.clone(), st.is_admin)
-                };
-                if let Some(mut snap) = snap_opt {
-                    if is_admin {
-                        protections::remove_firewall_rules_matching(&mut snap, |r| {
-                            r.starts_with("GeoShield_DNS_")
-                        })
-                        .await;
-                        self.save_snapshot_sync(&snap);
-                        let mut st = self.state.lock().await;
-                        st.snapshot = Some(snap);
+                // Even with Kill Switch OFF, lift physical-NIC DNS & IPv6 rules while VPN is down
+                // so the VPN client, Telegram, and OS can always resolve & reconnect cleanly.
+                {
+                    let _ops = self.ops_lock.lock().await;
+                    let (snap_opt, is_admin) = {
+                        let st = self.state.lock().await;
+                        (st.snapshot.clone(), st.is_admin)
+                    };
+                    if let Some(mut snap) = snap_opt {
+                        if is_admin {
+                            protections::remove_firewall_rules_matching(&mut snap, |r| {
+                                r.starts_with("GeoShield_DNS_")
+                                    || r == "GeoShield_IPv6_Block_Outbound"
+                            })
+                            .await;
+                            self.save_snapshot_sync(&snap);
+                            let mut st = self.state.lock().await;
+                            st.snapshot = Some(snap);
+                        }
                     }
                 }
                 self.emit_state().await;
                 continue;
             }
 
-            // VPN reconnected!
+            // VPN transitioned from disconnected -> connected!
             if !was_connected && now_connected {
                 self.add_log(
                     LogSeverity::Success,
                     "VPN",
                     format!(
-                        "VPN connected ({}) — syncing location & unlocking Kill Switch.",
+                        "VPN connected ({}) — syncing location & refreshing shields.",
                         vpn.adapter_name.as_deref().unwrap_or("tunnel")
                     ),
                 )
                 .await;
-
-                if prev_ks {
-                    let _ = self.unlock_kill_switch().await;
-                }
+                last_phys_sig = cur_phys_sig;
                 if enabled {
                     let _ = self.refresh_all(true).await;
                 } else {
                     self.emit_state().await;
                 }
                 continue;
+            }
+
+            // Detect Wi-Fi/Ethernet DHCP IP renewal after long sessions or sleep/wake:
+            // re-apply firewall rules cleanly so stale-IP rules never linger!
+            if enabled
+                && now_connected
+                && !last_phys_sig.is_empty()
+                && !cur_phys_sig.is_empty()
+                && cur_phys_sig != last_phys_sig
+            {
+                last_phys_sig = cur_phys_sig;
+                self.add_log(
+                    LogSeverity::Info,
+                    "Network",
+                    "Physical network IP changed (DHCP renewal / wake) — refreshing firewall rules.",
+                )
+                .await;
+                let _ = self.apply_all_active_protections().await;
+                continue;
+            }
+            if !cur_phys_sig.is_empty() {
+                last_phys_sig = cur_phys_sig;
             }
 
             // Periodic GeoIP/IP-change check (every ~16s when connected so VPN server switches sync fast!)
@@ -583,13 +663,15 @@ impl Coordinator {
     }
 
     pub async fn apply_all_active_protections(&self) -> ActionResult {
-        let (settings, vpn_status, geo_ip, is_admin) = {
+        let _ops = self.ops_lock.lock().await;
+        let (settings, vpn_status, geo_ip, is_admin, prev_ks) = {
             let st = self.state.lock().await;
             (
                 st.settings.clone(),
                 st.vpn_status.clone(),
                 st.geo_ip.clone(),
                 st.is_admin,
+                st.kill_switch_engaged,
             )
         };
 
@@ -623,6 +705,20 @@ impl Coordinator {
         }
 
         let mut snap = self.ensure_snapshot().await;
+        // Self-healing: if VPN is connected while Kill Switch state or KS rules are still present,
+        // disengage & purge all GeoShield_KS_* rules immediately before re-applying protections!
+        if vpn_status.connected
+            && (prev_ks
+                || snap
+                    .created_firewall_rules
+                    .iter()
+                    .any(|r| r.starts_with("GeoShield_KS_")))
+        {
+            protections::disengage_kill_switch(&mut snap, is_admin).await;
+            let mut st = self.state.lock().await;
+            st.kill_switch_engaged = false;
+            st.kill_switch_reason = None;
+        }
         let mut needs_admin = false;
 
         // 1. Synchronous native Win32 Registry protections (< 2 ms total!)
@@ -836,6 +932,7 @@ impl Coordinator {
     }
 
     pub async fn restore_all_original_settings(&self) -> ActionResult {
+        let _ops = self.ops_lock.lock().await;
         let (snap_opt, is_admin) = {
             let mut st = self.state.lock().await;
             st.waiting_for_vpn = false;
@@ -1385,6 +1482,7 @@ impl Coordinator {
     }
 
     pub async fn unlock_kill_switch(&self) -> ActionResult {
+        let _ops = self.ops_lock.lock().await;
         let (snap_opt, is_admin) = {
             let mut st = self.state.lock().await;
             st.kill_switch_engaged = false;
@@ -1397,6 +1495,10 @@ impl Coordinator {
             self.save_snapshot_sync(&snap);
             let mut st = self.state.lock().await;
             st.snapshot = Some(snap);
+        } else if is_admin {
+            // Even without a snapshot, sweep any orphaned GeoShield_KS_* rules!
+            let mut dummy = SystemStateSnapshot::default();
+            protections::disengage_kill_switch(&mut dummy, is_admin).await;
         }
 
         self.add_log(LogSeverity::Success, "KillSwitch", "Kill Switch unlocked.").await;

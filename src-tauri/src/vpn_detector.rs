@@ -282,19 +282,31 @@ fn parse_ipconfig_all(output: &str) -> Vec<NetworkAdapterSummary> {
     adapters
 }
 
+/// Detects active VPN interfaces and physical adapters.
+/// Returns `Ok(VpnStatus)` when OS interface enumeration succeeded, or `Err(reason)` if the
+/// OS query transiently timed out/failed (so callers never misread a timeout as a VPN drop!).
 #[cfg(windows)]
-pub async fn detect_vpn_status() -> VpnStatus {
+pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
     let now = chrono::Utc::now().to_rfc3339();
     let res = run_exe("ipconfig.exe", &["/all"], 4000).await;
     if !res.ok || res.stdout.is_empty() {
-        return VpnStatus {
-            checked_at: now,
-            ..Default::default()
-        };
+        return Err(if res.stderr.is_empty() {
+            "ipconfig.exe returned empty output".to_string()
+        } else {
+            res.stderr
+        });
     }
 
     let all_adapters = parse_ipconfig_all(&res.stdout);
-    finalize_vpn_status(all_adapters, now)
+    Ok(finalize_vpn_status(all_adapters, now))
+}
+
+#[cfg(windows)]
+pub async fn detect_vpn_status() -> VpnStatus {
+    try_detect_vpn_status().await.unwrap_or_else(|_| VpnStatus {
+        checked_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    })
 }
 
 #[cfg(not(windows))]
@@ -333,21 +345,19 @@ fn classify_linux_interface(name: &str, link_type: &str) -> (bool, Option<String
 }
 
 #[cfg(not(windows))]
-pub async fn detect_vpn_status() -> VpnStatus {
+pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
     let now = chrono::Utc::now().to_rfc3339();
     let res = run_exe("ip", &["-j", "addr", "show", "up"], 4000).await;
     if !res.ok || res.stdout.is_empty() {
-        return VpnStatus {
-            checked_at: now,
-            ..Default::default()
-        };
+        return Err(if res.stderr.is_empty() {
+            "ip addr returned empty output".to_string()
+        } else {
+            res.stderr
+        });
     }
 
     let Ok(ifaces) = serde_json::from_str::<Vec<serde_json::Value>>(&res.stdout) else {
-        return VpnStatus {
-            checked_at: now,
-            ..Default::default()
-        };
+        return Err("Failed to parse ip -j addr output".to_string());
     };
 
     let system_dns = read_linux_resolv_dns();
@@ -416,7 +426,15 @@ pub async fn detect_vpn_status() -> VpnStatus {
         });
     }
 
-    finalize_vpn_status(all_adapters, now)
+    Ok(finalize_vpn_status(all_adapters, now))
+}
+
+#[cfg(not(windows))]
+pub async fn detect_vpn_status() -> VpnStatus {
+    try_detect_vpn_status().await.unwrap_or_else(|_| VpnStatus {
+        checked_at: chrono::Utc::now().to_rfc3339(),
+        ..Default::default()
+    })
 }
 
 fn finalize_vpn_status(all_adapters: Vec<NetworkAdapterSummary>, now: String) -> VpnStatus {

@@ -400,7 +400,7 @@ pub async fn enable_dns_ip_protection(
             }
         }
 
-        if block_ipv6_leak && (!vpn_status.connected || vpn_status.vpn_ipv6.is_none()) {
+        if block_ipv6_leak && vpn_status.connected && vpn_status.vpn_ipv6.is_none() {
             let v6_rule = format!(
                 "add rule inet {} dns_out ip6 daddr 2000::/3 drop",
                 NFT_TABLE
@@ -491,12 +491,12 @@ pub async fn disengage_kill_switch(snapshot: &mut SystemStateSnapshot, is_admin:
     if !is_admin {
         return;
     }
-    if snapshot
+    flush_nft_chain("killswitch_out").await;
+    snapshot
         .created_firewall_rules
-        .iter()
-        .any(|r| r.starts_with("GeoShield_KS_"))
-    {
-        remove_firewall_rules_matching(snapshot, |r| r.starts_with("GeoShield_KS_")).await;
+        .retain(|r| !r.starts_with("GeoShield_KS_"));
+    if snapshot.created_firewall_rules.is_empty() {
+        let _ = run_exe("nft", &["delete", "table", "inet", NFT_TABLE], 2500).await;
     }
 }
 

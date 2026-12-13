@@ -389,6 +389,36 @@ pub async fn enable_webrtc_protection(
     ActionResult::ok(format!("WebRTC protection enabled ({}).", policy_val))
 }
 
+/// Wildcard-sweeps any Windows Firewall rules matching `<prefix>*` (even orphaned ones that
+/// drifted out of `snapshot.created_firewall_rules`). NEVER touches non-GeoShield rules or
+/// `DefaultOutboundAction`.
+pub async fn sweep_firewall_rules_by_prefix(prefix: &str) {
+    if !prefix.starts_with("GeoShield_")
+        || !prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return;
+    }
+    let cmd = format!(
+        "$ErrorActionPreference='SilentlyContinue'; Remove-NetFirewallRule -DisplayName '{}*' -ErrorAction SilentlyContinue",
+        prefix
+    );
+    let _ = run_exe(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &cmd,
+        ],
+        6000,
+    )
+    .await;
+}
+
 pub async fn disable_and_restore_webrtc(snapshot: &mut SystemStateSnapshot, is_admin: bool) {
     if !is_admin {
         return;
@@ -404,6 +434,7 @@ pub async fn disable_and_restore_webrtc(snapshot: &mut SystemStateSnapshot, is_a
         }
     }
     remove_firewall_rules_matching(snapshot, |r| r.starts_with(WEBRTC_RULE_PREFIX)).await;
+    sweep_firewall_rules_by_prefix(WEBRTC_RULE_PREFIX).await;
 }
 
 // ============================================================================
@@ -433,17 +464,29 @@ pub async fn enable_dns_ip_protection(
         r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
     })
     .await;
+    // Also sweep any stale physical-IP DNS rules left behind after Wi-Fi DHCP IP renewal!
+    sweep_firewall_rules_by_prefix(DNS_RULE_PREFIX).await;
 
     let mut rules: Vec<(String, Vec<String>)> = Vec::new();
+    // Scope physical-NIC port 53 blocking strictly to web browsers (NOT blanket system-wide!)
+    // so VPN/TUN clients (throne-tun, sing-box, v2ray, xray, clash, wireguard, openvpn) and
+    // desktop apps like Telegram NEVER starve when their bootstrap/direct DNS cache TTL expires!
+    // OS-level DNS leaks are already stopped by `DisableSmartNameResolution = 1` above.
     if vpn_status.connected {
-        for adapter in &vpn_status.physical_adapters {
-            for ip in &adapter.ipv4_addresses {
-                if ip.parse::<Ipv4Addr>().is_err() {
-                    continue;
-                }
+        let browsers = discover_installed_browsers();
+        let phys_ips: Vec<String> = vpn_status
+            .physical_adapters
+            .iter()
+            .flat_map(|a| a.ipv4_addresses.iter())
+            .filter(|ip| ip.parse::<Ipv4Addr>().is_ok())
+            .cloned()
+            .collect();
+        if !phys_ips.is_empty() {
+            let local_ip_list = phys_ips.join(",");
+            for (idx, exe_path) in browsers.iter().enumerate() {
                 for proto in ["UDP", "TCP"] {
                     let rule_name =
-                        format!("{}Block_{}_{}", DNS_RULE_PREFIX, proto, ip.replace('.', "_"));
+                        format!("{}Block_Browser_{}_{}", DNS_RULE_PREFIX, proto, idx + 1);
                     rules.push((
                         rule_name.clone(),
                         vec![
@@ -454,8 +497,9 @@ pub async fn enable_dns_ip_protection(
                             format!("name={}", rule_name),
                             "dir=out".into(),
                             "action=block".into(),
+                            format!("program={}", exe_path),
                             format!("protocol={}", proto),
-                            format!("localip={}", ip),
+                            format!("localip={}", local_ip_list),
                             "remoteport=53".into(),
                             "profile=any".into(),
                             "enable=yes".into(),
@@ -466,7 +510,8 @@ pub async fn enable_dns_ip_protection(
         }
     }
 
-    if block_ipv6_leak && (!vpn_status.connected || vpn_status.vpn_ipv6.is_none()) {
+    // Only block global IPv6 when actively connected to an IPv4-only VPN (never when VPN is down!)
+    if block_ipv6_leak && vpn_status.connected && vpn_status.vpn_ipv6.is_none() {
         rules.push((
             IPV6_RULE_NAME.to_string(),
             vec![
@@ -513,9 +558,14 @@ pub async fn disable_and_restore_dns_ip(snapshot: &mut SystemStateSnapshot, is_a
         }
     }
     tokio::join!(
-        remove_firewall_rules_matching(snapshot, |r| {
-            r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
-        }),
+        async {
+            remove_firewall_rules_matching(snapshot, |r| {
+                r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
+            })
+            .await;
+            sweep_firewall_rules_by_prefix(DNS_RULE_PREFIX).await;
+            sweep_firewall_rules_by_prefix("GeoShield_IPv6_").await;
+        },
         run_exe("ipconfig.exe", &["/flushdns"], 3000)
     );
 }
@@ -595,6 +645,11 @@ pub async fn engage_kill_switch(
             || r == IPV6_RULE_NAME
     })
     .await;
+    tokio::join!(
+        sweep_firewall_rules_by_prefix(KS_RULE_PREFIX),
+        sweep_firewall_rules_by_prefix(DNS_RULE_PREFIX),
+        sweep_firewall_rules_by_prefix("GeoShield_IPv6_"),
+    );
 
     let browsers = discover_installed_browsers();
     let mut rules: Vec<(String, Vec<String>)> = Vec::new();
@@ -675,13 +730,13 @@ pub async fn disengage_kill_switch(snapshot: &mut SystemStateSnapshot, is_admin:
     if !is_admin {
         return;
     }
-    if snapshot
-        .created_firewall_rules
-        .iter()
-        .any(|r| r.starts_with(KS_RULE_PREFIX))
-    {
-        remove_firewall_rules_matching(snapshot, |r| r.starts_with(KS_RULE_PREFIX)).await;
-    }
+    // Always remove tracked KS rules AND wildcard-sweep Windows Firewall for any orphaned
+    // GeoShield_KS_* browser block rules, then flush DNS so browsers & apps reconnect immediately!
+    remove_firewall_rules_matching(snapshot, |r| r.starts_with(KS_RULE_PREFIX)).await;
+    tokio::join!(
+        sweep_firewall_rules_by_prefix(KS_RULE_PREFIX),
+        run_exe("ipconfig.exe", &["/flushdns"], 3000),
+    );
 }
 
 // ============================================================================
