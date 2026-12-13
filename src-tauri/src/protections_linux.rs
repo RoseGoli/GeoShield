@@ -383,12 +383,14 @@ pub async fn enable_dns_ip_protection(
                 if !is_safe_iface(&adapter.name) {
                     continue;
                 }
+                // Exempt uid 0 (root VPN daemons & systemd-resolved) so TUN VPN clients
+                // (sing-box, throne, xray, openvpn, wireguard) never starve on DNS TTL expiry!
                 let udp_rule = format!(
-                    "add rule inet {} dns_out oifname \"{}\" udp dport 53 drop",
+                    "add rule inet {} dns_out oifname \"{}\" meta skuid != 0 udp dport 53 drop",
                     NFT_TABLE, adapter.name
                 );
                 let tcp_rule = format!(
-                    "add rule inet {} dns_out oifname \"{}\" tcp dport 53 drop",
+                    "add rule inet {} dns_out oifname \"{}\" meta skuid != 0 tcp dport 53 drop",
                     NFT_TABLE, adapter.name
                 );
                 if run_exe("nft", &[&udp_rule], 3000).await.ok {

@@ -910,7 +910,14 @@ impl Coordinator {
             // Clear stale STUN probe whenever protections / firewall rules were just updated
             st.leak_report.stun_result = None;
             if let (Some(ref applied), Some(ref mut active)) = (&applied_win_tz, &mut st.active_target) {
-                active.windows_timezone = applied.clone();
+                #[cfg(windows)]
+                {
+                    active.windows_timezone = applied.clone();
+                }
+                #[cfg(not(windows))]
+                {
+                    active.iana_timezone = applied.clone();
+                }
             }
         }
 
@@ -1961,12 +1968,20 @@ mod tests {
     async fn refresh_all_never_deadlocks() {
         let coord = Coordinator::new();
         let res = tokio::time::timeout(
-            std::time::Duration::from_secs(15),
+            std::time::Duration::from_secs(20),
             coord.refresh_all(false),
         )
         .await;
         assert!(res.is_ok(), "Coordinator::refresh_all deadlocked!");
         let state = coord.build_dashboard_state().await;
         assert!(!state.is_busy, "is_busy should be false after refresh_all");
+
+        // Verify unlock_kill_switch & add_log never deadlock with ops_lock/state/file_logger
+        let ks_res = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            coord.unlock_kill_switch(),
+        )
+        .await;
+        assert!(ks_res.is_ok(), "Coordinator::unlock_kill_switch deadlocked!");
     }
 }

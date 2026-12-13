@@ -72,14 +72,14 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 
 ## Download & Installation
 
-1. Open the **[Latest Release (v2.6.1)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Open the **[Latest Release (v2.6.2)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Choose your platform:
    - **Windows 10 / 11 (x64):**
      - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**~5.3 MB**, no install required, instant in-place updates)
-     - **[`GeoShield-Setup-2.6.1.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.6.1.exe)** — Lightweight Windows installer (**~3.9 MB**) with Start Menu & Desktop shortcut
+     - **[`GeoShield-Setup-2.6.2.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.6.2.exe)** — Lightweight Windows installer (**~3.9 MB**) with Start Menu & Desktop shortcut
    - **Linux (x86_64):**
      - **[`GeoShield-Linux-x86_64.AppImage`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-x86_64.AppImage)** — Portable universal Linux AppImage (`chmod +x` and run; supports instant in-place updates & `pkexec` elevation)
-     - **[`GeoShield-Linux-2.6.1-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.6.1-amd64.deb)** — Native Debian/Ubuntu/Mint/Pop!_OS package (`sudo apt install ./GeoShield-Linux-2.6.1-amd64.deb`)
+     - **[`GeoShield-Linux-2.6.2-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.6.2-amd64.deb)** — Native Debian/Ubuntu/Mint/Pop!_OS package (`sudo apt install ./GeoShield-Linux-2.6.2-amd64.deb`)
 3. Launch GeoShield and approve elevation (UAC on Windows / Polkit `pkexec` on Linux) for full OS-level Timezone, Firewall (`netsh`/`nftables`), and Browser Policy protection.
 
 ### Optional: Browser Companion Extension (Chrome / Edge / Brave)

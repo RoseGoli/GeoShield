@@ -54,21 +54,34 @@ fn register_windows_shutdown_handler() {
 }
 
 #[cfg(unix)]
-extern "C" fn unix_signal_handler(_sig: libc::c_int) {
-    if let Some(coord) = GLOBAL_COORDINATOR.get() {
-        coord.restore_sync_for_shutdown();
-    }
-    unsafe {
-        libc::_exit(0);
-    }
-}
+fn spawn_unix_shutdown_signal_listener(coord: Arc<Coordinator>, app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sigint = signal(SignalKind::interrupt()).ok();
 
-#[cfg(unix)]
-fn register_unix_shutdown_handler() {
-    unsafe {
-        libc::signal(libc::SIGTERM, unix_signal_handler as *const () as usize);
-        libc::signal(libc::SIGINT, unix_signal_handler as *const () as usize);
-    }
+        let wait_term = async {
+            if let Some(ref mut s) = sigterm {
+                let _ = s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let wait_int = async {
+            if let Some(ref mut s) = sigint {
+                let _ = s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+
+        tokio::select! {
+            _ = wait_term => {},
+            _ = wait_int => {},
+        }
+        let _ = coord.restore_all_original_settings().await;
+        app.exit(0);
+    });
 }
 
 // ============================================================================
@@ -355,8 +368,6 @@ pub fn run() {
 
     #[cfg(windows)]
     register_windows_shutdown_handler();
-    #[cfg(unix)]
-    register_unix_shutdown_handler();
 
     let coord_setup = Arc::clone(&coord);
     let coord_exit = Arc::clone(&coord);
@@ -420,6 +431,8 @@ pub fn run() {
                 }
             }
             let _ = setup_tray(&handle, Arc::clone(&coord_setup));
+            #[cfg(unix)]
+            spawn_unix_shutdown_signal_listener(Arc::clone(&coord_setup), handle.clone());
             let c = Arc::clone(&coord_setup);
             tauri::async_runtime::spawn(async move {
                 c.set_app_handle(handle).await;
