@@ -35,15 +35,21 @@
   padding: 0;
 }
 
+html,
 body {
-  width: 372px;
-  height: 604px;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
   background: var(--bg);
   color: var(--text);
   font-family: 'Inter', 'Segoe UI Variable Display', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 13px;
   line-height: 1.45;
-  overflow: hidden;
   user-select: none;
   display: flex;
   flex-direction: column;
@@ -188,6 +194,10 @@ button {
   padding: 11px 15px 13px;
   gap: 10px;
   justify-content: space-between;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }
 
 /* Notice / Kill Switch / Update Bar */

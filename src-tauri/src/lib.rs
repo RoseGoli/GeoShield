@@ -403,6 +403,21 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            // Ensure WebView2 zoom is strictly 1.0 and clamp window cleanly inside the monitor's
+            // logical work area (handles 125%/150%/175% DPI laptops & small 1366x768 screens).
+            if let Some(win) = handle.get_webview_window("main") {
+                let _ = win.set_zoom(1.0);
+                if let Ok(Some(mon)) = win.current_monitor().or_else(|_| win.primary_monitor()) {
+                    let scale = mon.scale_factor().max(1.0);
+                    let work = mon.work_area();
+                    let work_w = (work.size.width as f64) / scale;
+                    let work_h = (work.size.height as f64) / scale;
+                    let target_w = 380.0_f64.min((work_w - 24.0).max(340.0));
+                    let target_h = 620.0_f64.min((work_h - 32.0).max(460.0));
+                    let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
+                    let _ = win.center();
+                }
+            }
             let _ = setup_tray(&handle, Arc::clone(&coord_setup));
             let c = Arc::clone(&coord_setup);
             tauri::async_runtime::spawn(async move {
