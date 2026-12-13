@@ -1,3 +1,4 @@
+use crate::geo_data::{ALL_COUNTRY_METADATA, CLDR_IANA_TO_WINDOWS_TZ, WINDOWS_TZ_STD_OFFSETS};
 use crate::models::LocationPreset;
 
 pub struct CountryMetadata {
@@ -75,181 +76,45 @@ pub fn location_presets() -> Vec<LocationPreset> {
         .collect()
 }
 
+/// Authoritative Unicode CLDR IANA -> Windows Timezone lookup (469+ zones, case-insensitive).
 pub fn iana_to_windows_timezone(iana: &str) -> Option<&'static str> {
     let trimmed = iana.trim();
-    const MAP: &[(&str, &str)] = &[
-        ("UTC", "UTC"),
-        ("Etc/UTC", "UTC"),
-        ("Etc/GMT", "UTC"),
-        ("Europe/London", "GMT Standard Time"),
-        ("Europe/Dublin", "GMT Standard Time"),
-        ("Europe/Lisbon", "GMT Standard Time"),
-        ("Atlantic/Reykjavik", "Greenwich Standard Time"),
-        ("Atlantic/Canary", "GMT Standard Time"),
-        ("Europe/Berlin", "W. Europe Standard Time"),
-        ("Europe/Amsterdam", "W. Europe Standard Time"),
-        ("Europe/Zurich", "W. Europe Standard Time"),
-        ("Europe/Vienna", "W. Europe Standard Time"),
-        ("Europe/Rome", "W. Europe Standard Time"),
-        ("Europe/Stockholm", "W. Europe Standard Time"),
-        ("Europe/Oslo", "W. Europe Standard Time"),
-        ("Europe/Luxembourg", "W. Europe Standard Time"),
-        ("Europe/Paris", "Romance Standard Time"),
-        ("Europe/Brussels", "Romance Standard Time"),
-        ("Europe/Madrid", "Romance Standard Time"),
-        ("Europe/Copenhagen", "Romance Standard Time"),
-        ("Europe/Warsaw", "Central European Standard Time"),
-        ("Europe/Prague", "Central European Standard Time"),
-        ("Europe/Budapest", "Central European Standard Time"),
-        ("Europe/Belgrade", "Central European Standard Time"),
-        ("Europe/Zagreb", "Central European Standard Time"),
-        ("Europe/Bratislava", "Central European Standard Time"),
-        ("Europe/Ljubljana", "Central European Standard Time"),
-        ("Europe/Podgorica", "Central European Standard Time"),
-        ("Europe/Sarajevo", "Central European Standard Time"),
-        ("Europe/Skopje", "Central European Standard Time"),
-        ("Europe/Tirane", "Central European Standard Time"),
-        ("Europe/Malta", "W. Europe Standard Time"),
-        ("Europe/Monaco", "W. Europe Standard Time"),
-        ("Europe/Andorra", "W. Europe Standard Time"),
-        ("Europe/Chisinau", "GTB Standard Time"),
-        ("Europe/Nicosia", "GTB Standard Time"),
-        ("Asia/Nicosia", "GTB Standard Time"),
-        ("Europe/Minsk", "Belarus Standard Time"),
-        ("Asia/Qatar", "Arab Standard Time"),
-        ("Asia/Kuwait", "Arab Standard Time"),
-        ("Asia/Bahrain", "Arab Standard Time"),
-        ("Asia/Muscat", "Arabian Standard Time"),
-        ("Asia/Almaty", "Central Asia Standard Time"),
-        ("Asia/Tashkent", "West Asia Standard Time"),
-        ("America/Indiana/Indianapolis", "US Eastern Standard Time"),
-        ("America/Kentucky/Louisville", "Eastern Standard Time"),
-        ("America/Atlanta", "Eastern Standard Time"),
-        ("America/Miami", "Eastern Standard Time"),
-        ("America/Boston", "Eastern Standard Time"),
-        ("America/Seattle", "Pacific Standard Time"),
-        ("America/San_Francisco", "Pacific Standard Time"),
-        ("America/Houston", "Central Standard Time"),
-        ("America/Panama", "SA Pacific Standard Time"),
-        ("America/Costa_Rica", "Central America Standard Time"),
-        ("America/Puerto_Rico", "SA Western Standard Time"),
-        ("America/Montevideo", "Montevideo Standard Time"),
-        ("Europe/Helsinki", "FLE Standard Time"),
-        ("Europe/Tallinn", "FLE Standard Time"),
-        ("Europe/Riga", "FLE Standard Time"),
-        ("Europe/Vilnius", "FLE Standard Time"),
-        ("Europe/Kyiv", "FLE Standard Time"),
-        ("Europe/Kiev", "FLE Standard Time"),
-        ("Europe/Sofia", "FLE Standard Time"),
-        ("Europe/Athens", "GTB Standard Time"),
-        ("Europe/Bucharest", "GTB Standard Time"),
-        ("Europe/Istanbul", "Turkey Standard Time"),
-        ("Europe/Moscow", "Russian Standard Time"),
-        ("Asia/Dubai", "Arabian Standard Time"),
-        ("Asia/Riyadh", "Arab Standard Time"),
-        ("Asia/Jerusalem", "Israel Standard Time"),
-        ("Asia/Tehran", "Iran Standard Time"),
-        ("Asia/Baku", "Azerbaijan Standard Time"),
-        ("Asia/Tbilisi", "Georgian Standard Time"),
-        ("Asia/Yerevan", "Caucasus Standard Time"),
-        ("America/New_York", "Eastern Standard Time"),
-        ("America/Toronto", "Eastern Standard Time"),
-        ("America/Detroit", "Eastern Standard Time"),
-        ("America/Montreal", "Eastern Standard Time"),
-        ("America/Chicago", "Central Standard Time"),
-        ("America/Dallas", "Central Standard Time"),
-        ("America/Winnipeg", "Central Standard Time"),
-        ("America/Mexico_City", "Central Standard Time (Mexico)"),
-        ("America/Denver", "Mountain Standard Time"),
-        ("America/Edmonton", "Mountain Standard Time"),
-        ("America/Phoenix", "US Mountain Standard Time"),
-        ("America/Los_Angeles", "Pacific Standard Time"),
-        ("America/Vancouver", "Pacific Standard Time"),
-        ("America/Tijuana", "Pacific Standard Time (Mexico)"),
-        ("America/Anchorage", "Alaskan Standard Time"),
-        ("Pacific/Honolulu", "Hawaiian Standard Time"),
-        ("America/Halifax", "Atlantic Standard Time"),
-        ("America/St_Johns", "Newfoundland Standard Time"),
-        ("America/Sao_Paulo", "E. South America Standard Time"),
-        ("America/Argentina/Buenos_Aires", "Argentina Standard Time"),
-        ("America/Santiago", "Pacific SA Standard Time"),
-        ("America/Bogota", "SA Pacific Standard Time"),
-        ("America/Lima", "SA Pacific Standard Time"),
-        ("America/Caracas", "Venezuela Standard Time"),
-        ("Asia/Kolkata", "India Standard Time"),
-        ("Asia/Calcutta", "India Standard Time"),
-        ("Asia/Karachi", "Pakistan Standard Time"),
-        ("Asia/Dhaka", "Bangladesh Standard Time"),
-        ("Asia/Bangkok", "SE Asia Standard Time"),
-        ("Asia/Ho_Chi_Minh", "SE Asia Standard Time"),
-        ("Asia/Jakarta", "SE Asia Standard Time"),
-        ("Asia/Singapore", "Singapore Standard Time"),
-        ("Asia/Kuala_Lumpur", "Singapore Standard Time"),
-        ("Asia/Hong_Kong", "China Standard Time"),
-        ("Asia/Shanghai", "China Standard Time"),
-        ("Asia/Taipei", "Taipei Standard Time"),
-        ("Asia/Manila", "Singapore Standard Time"),
-        ("Asia/Tokyo", "Tokyo Standard Time"),
-        ("Asia/Seoul", "Korea Standard Time"),
-        ("Australia/Sydney", "AUS Eastern Standard Time"),
-        ("Australia/Melbourne", "AUS Eastern Standard Time"),
-        ("Australia/Brisbane", "E. Australia Standard Time"),
-        ("Australia/Adelaide", "Cen. Australia Standard Time"),
-        ("Australia/Perth", "W. Australia Standard Time"),
-        ("Pacific/Auckland", "New Zealand Standard Time"),
-        ("Africa/Cairo", "Egypt Standard Time"),
-        ("Africa/Johannesburg", "South Africa Standard Time"),
-        ("Africa/Lagos", "W. Central Africa Standard Time"),
-        ("Africa/Nairobi", "E. Africa Standard Time"),
-        ("Africa/Casablanca", "Morocco Standard Time"),
-    ];
-
-    MAP.iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(trimmed))
-        .map(|(_, v)| *v)
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(idx) = CLDR_IANA_TO_WINDOWS_TZ.binary_search_by_key(&trimmed, |&(k, _)| k) {
+        return Some(CLDR_IANA_TO_WINDOWS_TZ[idx].1);
+    }
+    CLDR_IANA_TO_WINDOWS_TZ
+        .iter()
+        .find(|&&(k, _)| k.eq_ignore_ascii_case(trimmed))
+        .map(|&(_, v)| v)
 }
 
+/// Official Windows Time Zone standard UTC offset in minutes (east positive) across all 144 zones.
+pub fn windows_tz_std_offset(win_tz: &str) -> Option<i32> {
+    let trimmed = win_tz.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    WINDOWS_TZ_STD_OFFSETS
+        .iter()
+        .find(|&&(k, _)| k.eq_ignore_ascii_case(trimmed))
+        .map(|&(_, v)| v)
+}
+
+/// Authoritative Microsoft Windows GeoID + BCP-47 Locale lookup for all 249 ISO 3166-1 countries.
 pub fn get_country_metadata(country_code: &str) -> CountryMetadata {
-    match country_code.trim().to_uppercase().as_str() {
-        "US" => CountryMetadata { windows_geo_id: 244, locale: "en-US" },
-        "GB" => CountryMetadata { windows_geo_id: 242, locale: "en-GB" },
-        "CA" => CountryMetadata { windows_geo_id: 39, locale: "en-CA" },
-        "DE" => CountryMetadata { windows_geo_id: 94, locale: "de-DE" },
-        "NL" => CountryMetadata { windows_geo_id: 176, locale: "nl-NL" },
-        "CH" => CountryMetadata { windows_geo_id: 223, locale: "de-CH" },
-        "FR" => CountryMetadata { windows_geo_id: 84, locale: "fr-FR" },
-        "SE" => CountryMetadata { windows_geo_id: 221, locale: "sv-SE" },
-        "NO" => CountryMetadata { windows_geo_id: 177, locale: "nb-NO" },
-        "FI" => CountryMetadata { windows_geo_id: 77, locale: "fi-FI" },
-        "DK" => CountryMetadata { windows_geo_id: 61, locale: "da-DK" },
-        "IE" => CountryMetadata { windows_geo_id: 68, locale: "en-IE" },
-        "ES" => CountryMetadata { windows_geo_id: 217, locale: "es-ES" },
-        "IT" => CountryMetadata { windows_geo_id: 118, locale: "it-IT" },
-        "AT" => CountryMetadata { windows_geo_id: 14, locale: "de-AT" },
-        "BE" => CountryMetadata { windows_geo_id: 21, locale: "nl-BE" },
-        "PL" => CountryMetadata { windows_geo_id: 191, locale: "pl-PL" },
-        "CZ" => CountryMetadata { windows_geo_id: 75, locale: "cs-CZ" },
-        "RO" => CountryMetadata { windows_geo_id: 200, locale: "ro-RO" },
-        "PT" => CountryMetadata { windows_geo_id: 193, locale: "pt-PT" },
-        "IS" => CountryMetadata { windows_geo_id: 110, locale: "is-IS" },
-        "GR" => CountryMetadata { windows_geo_id: 98, locale: "el-GR" },
-        "TR" => CountryMetadata { windows_geo_id: 235, locale: "tr-TR" },
-        "AE" => CountryMetadata { windows_geo_id: 224, locale: "ar-AE" },
-        "IL" => CountryMetadata { windows_geo_id: 117, locale: "he-IL" },
-        "JP" => CountryMetadata { windows_geo_id: 122, locale: "ja-JP" },
-        "KR" => CountryMetadata { windows_geo_id: 134, locale: "ko-KR" },
-        "SG" => CountryMetadata { windows_geo_id: 215, locale: "en-SG" },
-        "HK" => CountryMetadata { windows_geo_id: 104, locale: "zh-HK" },
-        "TW" => CountryMetadata { windows_geo_id: 237, locale: "zh-TW" },
-        "IN" => CountryMetadata { windows_geo_id: 113, locale: "en-IN" },
-        "AU" => CountryMetadata { windows_geo_id: 12, locale: "en-AU" },
-        "NZ" => CountryMetadata { windows_geo_id: 183, locale: "en-NZ" },
-        "BR" => CountryMetadata { windows_geo_id: 32, locale: "pt-BR" },
-        "AR" => CountryMetadata { windows_geo_id: 11, locale: "es-AR" },
-        "MX" => CountryMetadata { windows_geo_id: 166, locale: "es-MX" },
-        "CL" => CountryMetadata { windows_geo_id: 46, locale: "es-CL" },
-        "ZA" => CountryMetadata { windows_geo_id: 209, locale: "en-ZA" },
-        "UA" => CountryMetadata { windows_geo_id: 241, locale: "uk-UA" },
-        _ => CountryMetadata { windows_geo_id: 244, locale: "en-US" },
+    let upper = country_code.trim().to_uppercase();
+    if let Ok(idx) = ALL_COUNTRY_METADATA.binary_search_by_key(&upper.as_str(), |&(k, _, _)| k) {
+        let (_, geo_id, locale) = ALL_COUNTRY_METADATA[idx];
+        return CountryMetadata {
+            windows_geo_id: geo_id,
+            locale,
+        };
+    }
+    CountryMetadata {
+        windows_geo_id: 244,
+        locale: "en-US",
     }
 }

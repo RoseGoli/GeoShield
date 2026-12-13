@@ -1,5 +1,6 @@
 mod bridge;
 mod coordinator;
+mod geo_data;
 mod geoip;
 mod models;
 mod presets;

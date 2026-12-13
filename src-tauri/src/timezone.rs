@@ -610,6 +610,179 @@ fn regional_siblings_and_offset(win_tz: &str) -> (&'static [&'static str], Optio
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TzRegion {
+    Europe,
+    Africa,
+    MiddleEast,
+    Asia,
+    Oceania,
+    NorthAmerica,
+    SouthAmerica,
+    Neutral,
+    Unknown,
+}
+
+/// Classifies all 144 official Windows Timezone IDs into strict geographic regions so
+/// offset-based fallbacks on stripped Windows builds NEVER cross-contaminate continents.
+fn tz_region(win_tz: &str) -> TzRegion {
+    match win_tz {
+        "Cape Verde Standard Time"
+        | "E. Africa Standard Time"
+        | "Egypt Standard Time"
+        | "Libya Standard Time"
+        | "Mauritius Standard Time"
+        | "Morocco Standard Time"
+        | "Namibia Standard Time"
+        | "Sao Tome Standard Time"
+        | "South Africa Standard Time"
+        | "South Sudan Standard Time"
+        | "Sudan Standard Time"
+        | "W. Central Africa Standard Time" => TzRegion::Africa,
+
+        "Azores Standard Time"
+        | "Astrakhan Standard Time"
+        | "Belarus Standard Time"
+        | "Central Europe Standard Time"
+        | "Central European Standard Time"
+        | "E. Europe Standard Time"
+        | "FLE Standard Time"
+        | "GMT Standard Time"
+        | "Greenwich Standard Time"
+        | "GTB Standard Time"
+        | "Kaliningrad Standard Time"
+        | "Romance Standard Time"
+        | "Russia Time Zone 3"
+        | "Russian Standard Time"
+        | "Saratov Standard Time"
+        | "Turkey Standard Time"
+        | "Volgograd Standard Time"
+        | "W. Europe Standard Time" => TzRegion::Europe,
+
+        "Arab Standard Time"
+        | "Arabian Standard Time"
+        | "Arabic Standard Time"
+        | "Azerbaijan Standard Time"
+        | "Caucasus Standard Time"
+        | "Georgian Standard Time"
+        | "Iran Standard Time"
+        | "Israel Standard Time"
+        | "Jordan Standard Time"
+        | "Middle East Standard Time"
+        | "Syria Standard Time"
+        | "West Bank Standard Time" => TzRegion::MiddleEast,
+
+        "Afghanistan Standard Time"
+        | "Altai Standard Time"
+        | "Bangladesh Standard Time"
+        | "Central Asia Standard Time"
+        | "China Standard Time"
+        | "Ekaterinburg Standard Time"
+        | "India Standard Time"
+        | "Kamchatka Standard Time"
+        | "Korea Standard Time"
+        | "Magadan Standard Time"
+        | "Myanmar Standard Time"
+        | "N. Central Asia Standard Time"
+        | "Nepal Standard Time"
+        | "North Asia East Standard Time"
+        | "North Asia Standard Time"
+        | "North Korea Standard Time"
+        | "Omsk Standard Time"
+        | "Pakistan Standard Time"
+        | "Qyzylorda Standard Time"
+        | "Russia Time Zone 10"
+        | "Russia Time Zone 11"
+        | "Sakhalin Standard Time"
+        | "SE Asia Standard Time"
+        | "Singapore Standard Time"
+        | "Sri Lanka Standard Time"
+        | "Taipei Standard Time"
+        | "Tokyo Standard Time"
+        | "Tomsk Standard Time"
+        | "Transbaikal Standard Time"
+        | "Ulaanbaatar Standard Time"
+        | "Vladivostok Standard Time"
+        | "W. Mongolia Standard Time"
+        | "West Asia Standard Time"
+        | "Yakutsk Standard Time" => TzRegion::Asia,
+
+        "AUS Central Standard Time"
+        | "Aus Central W. Standard Time"
+        | "AUS Eastern Standard Time"
+        | "Bougainville Standard Time"
+        | "Cen. Australia Standard Time"
+        | "Central Pacific Standard Time"
+        | "Chatham Islands Standard Time"
+        | "Dateline Standard Time"
+        | "E. Australia Standard Time"
+        | "Fiji Standard Time"
+        | "Hawaiian Standard Time"
+        | "Line Islands Standard Time"
+        | "Lord Howe Standard Time"
+        | "Marquesas Standard Time"
+        | "New Zealand Standard Time"
+        | "Norfolk Standard Time"
+        | "Samoa Standard Time"
+        | "Tasmania Standard Time"
+        | "Tonga Standard Time"
+        | "W. Australia Standard Time"
+        | "West Pacific Standard Time" => TzRegion::Oceania,
+
+        "Alaskan Standard Time"
+        | "Alberta Standard Time"
+        | "Aleutian Standard Time"
+        | "Atlantic Standard Time"
+        | "British Columbia Standard Time"
+        | "Canada Central Standard Time"
+        | "Central America Standard Time"
+        | "Central Standard Time"
+        | "Central Standard Time (Mexico)"
+        | "Cuba Standard Time"
+        | "Eastern Standard Time"
+        | "Eastern Standard Time (Mexico)"
+        | "Greenland Standard Time"
+        | "Haiti Standard Time"
+        | "Manitoba Standard Time"
+        | "Mountain Standard Time"
+        | "Mountain Standard Time (Mexico)"
+        | "Newfoundland Standard Time"
+        | "Pacific Standard Time"
+        | "Pacific Standard Time (Mexico)"
+        | "Saint Pierre Standard Time"
+        | "Turks And Caicos Standard Time"
+        | "US Eastern Standard Time"
+        | "US Mountain Standard Time"
+        | "Yukon Standard Time" => TzRegion::NorthAmerica,
+
+        "Argentina Standard Time"
+        | "Bahia Standard Time"
+        | "Central Brazilian Standard Time"
+        | "E. South America Standard Time"
+        | "Easter Island Standard Time"
+        | "Magallanes Standard Time"
+        | "Montevideo Standard Time"
+        | "Pacific SA Standard Time"
+        | "Paraguay Standard Time"
+        | "SA Eastern Standard Time"
+        | "SA Pacific Standard Time"
+        | "SA Western Standard Time"
+        | "Tocantins Standard Time"
+        | "Venezuela Standard Time" => TzRegion::SouthAmerica,
+
+        "UTC"
+        | "UTC+12"
+        | "UTC+13"
+        | "UTC-02"
+        | "UTC-08"
+        | "UTC-09"
+        | "UTC-11"
+        | "Mid-Atlantic Standard Time" => TzRegion::Neutral,
+
+        _ => TzRegion::Unknown,
+    }
+}
+
 fn order_candidates(
     installed: &[InstalledTz],
     preferred_win_tz: &str,
@@ -644,60 +817,109 @@ fn order_candidates(
     let (siblings, known_offset) = if preferred_win_tz.is_empty() {
         (&[][..], None)
     } else {
-        regional_siblings_and_offset(preferred_win_tz)
+        let (sibs, off) = regional_siblings_and_offset(preferred_win_tz);
+        (
+            sibs,
+            off.or_else(|| crate::presets::windows_tz_std_offset(preferred_win_tz)),
+        )
     };
     for sib in siblings {
         if let Some(found) = installed
             .iter()
             .find(|t| t.from_tzutil_list && t.key_name.eq_ignore_ascii_case(sib))
-            .or_else(|| installed.iter().find(|t| t.key_name.eq_ignore_ascii_case(sib)))
+            .or_else(|| {
+                installed
+                    .iter()
+                    .find(|t| t.key_name.eq_ignore_ascii_case(sib))
+            })
         {
             push_unique(&mut ordered, found);
         }
     }
 
-    // 3. Generic offset-based match ONLY when no known region/sibling was found (unknown IANA zone)
-    //    NEVER cross-assigns Morocco Standard Time (Ramadan reverse-DST) or wrong-continent zones
-    //    when a known regional mapping like W. Europe Standard Time exists!
+    // 3. Region-isolated offset match ONLY when exact + sibling didn't find anything
+    //    (e.g., stripped Windows edition or unmapped GeoIP string).
+    //    NEVER cross-assigns Morocco Standard Time (Ramadan reverse-DST) or wrong-continent zones!
     let wants_morocco = preferred_win_tz.eq_ignore_ascii_case("Morocco Standard Time");
+    let target_region = tz_region(preferred_win_tz);
     if ordered.is_empty() {
         let target_offset =
             known_offset.or_else(|| utc_offset_hint.and_then(parse_utc_offset_minutes));
         if let Some(off_min) = target_offset {
-            let allow = |t: &InstalledTz| {
+            let allow_base = |t: &InstalledTz| {
                 wants_morocco || !t.key_name.eq_ignore_ascii_case("Morocco Standard Time")
             };
-            for tz in installed
-                .iter()
-                .filter(|t| allow(t) && t.from_tzutil_list && t.std_offset_minutes == off_min && t.observes_dst)
-            {
-                push_unique(&mut ordered, tz);
+
+            // 3a. Same geographic region + exact standard offset
+            if !matches!(target_region, TzRegion::Unknown | TzRegion::Neutral) {
+                for tz in installed.iter().filter(|t| {
+                    allow_base(t)
+                        && tz_region(&t.key_name) == target_region
+                        && t.std_offset_minutes == off_min
+                        && t.from_tzutil_list
+                }) {
+                    push_unique(&mut ordered, tz);
+                }
+                for tz in installed.iter().filter(|t| {
+                    allow_base(t)
+                        && tz_region(&t.key_name) == target_region
+                        && t.std_offset_minutes == off_min
+                }) {
+                    push_unique(&mut ordered, tz);
+                }
             }
-            for tz in installed
-                .iter()
-                .filter(|t| allow(t) && t.from_tzutil_list && t.std_offset_minutes == off_min)
-            {
-                push_unique(&mut ordered, tz);
+
+            // 3b. Neutral UTC±XX zone with exact standard offset
+            if ordered.is_empty() {
+                for tz in installed.iter().filter(|t| {
+                    tz_region(&t.key_name) == TzRegion::Neutral && t.std_offset_minutes == off_min
+                }) {
+                    push_unique(&mut ordered, tz);
+                }
             }
-            for tz in installed
-                .iter()
-                .filter(|t| allow(t) && t.std_offset_minutes == off_min && t.observes_dst)
-            {
-                push_unique(&mut ordered, tz);
-            }
-            for tz in installed
-                .iter()
-                .filter(|t| allow(t) && t.std_offset_minutes == off_min)
-            {
-                push_unique(&mut ordered, tz);
-            }
-            // Only apply -60m summer-DST heuristic when offset came solely from an unmapped GeoIP string
-            if known_offset.is_none() {
+
+            // 3c. Generic fallback ONLY when preferred_win_tz was unknown/empty (not a known region)
+            //     — for known regions with no same-region/neutral zone installed, leaving `ordered`
+            //     empty lets `set_system_timezone_reliable` use `SetDynamicTimeZoneInformation`
+            //     directly with the exact target `TimeZoneKeyName` and offset instead of picking a
+            //     wrong continent!
+            if ordered.is_empty() && matches!(target_region, TzRegion::Unknown | TzRegion::Neutral) {
+                let allow_generic = |t: &InstalledTz| {
+                    allow_base(t) && tz_region(&t.key_name) != TzRegion::Africa
+                };
+                for tz in installed.iter().filter(|t| {
+                    allow_generic(t)
+                        && t.from_tzutil_list
+                        && t.std_offset_minutes == off_min
+                        && t.observes_dst
+                }) {
+                    push_unique(&mut ordered, tz);
+                }
+                for tz in installed.iter().filter(|t| {
+                    allow_generic(t) && t.from_tzutil_list && t.std_offset_minutes == off_min
+                }) {
+                    push_unique(&mut ordered, tz);
+                }
+                for tz in installed.iter().filter(|t| {
+                    allow_generic(t) && t.std_offset_minutes == off_min && t.observes_dst
+                }) {
+                    push_unique(&mut ordered, tz);
+                }
                 for tz in installed
                     .iter()
-                    .filter(|t| allow(t) && t.std_offset_minutes == off_min - 60 && t.observes_dst)
+                    .filter(|t| allow_generic(t) && t.std_offset_minutes == off_min)
                 {
                     push_unique(&mut ordered, tz);
+                }
+                // Only apply -60m summer-DST heuristic when offset came solely from an unmapped GeoIP string
+                if known_offset.is_none() {
+                    for tz in installed.iter().filter(|t| {
+                        allow_generic(t)
+                            && t.std_offset_minutes == off_min - 60
+                            && t.observes_dst
+                    }) {
+                        push_unique(&mut ordered, tz);
+                    }
                 }
             }
         }
@@ -737,9 +959,13 @@ pub fn are_equivalent_timezones(current_sys_tz: &str, target_tz: &str) -> bool {
     if sibs_b.iter().any(|s| s.eq_ignore_ascii_case(current_sys_tz)) {
         return true;
     }
-    // Check live Windows UTC offset against target offset (covers SetTimeZoneInformation fallback too!)
-    if let (Some(live_off), Some(expected_off)) = (get_current_utc_offset_minutes(), off_b.or(off_a)) {
-        if live_off == expected_off {
+    // Check live Windows UTC offset against target offset (covers ALL 144 Windows TZ IDs + fallback!)
+    let expected_off = off_b
+        .or_else(|| crate::presets::windows_tz_std_offset(target_tz))
+        .or(off_a)
+        .or_else(|| crate::presets::windows_tz_std_offset(current_sys_tz));
+    if let (Some(live_off), Some(exp)) = (get_current_utc_offset_minutes(), expected_off) {
+        if live_off == exp {
             return true;
         }
     }
@@ -806,9 +1032,11 @@ pub async fn set_system_timezone_reliable(
     }
 
     // Method 4 (Nuclear Guaranteed Fallback — zero registry dependency!):
-    // Directly sets the Windows kernel UTC offset via Win32 `SetTimeZoneInformation`.
+    // Directly sets the Windows kernel UTC offset + preserves TimeZoneKeyName across ALL 144 Windows TZ IDs!
     let (_, known_offset) = regional_siblings_and_offset(preferred_win_tz);
-    let target_offset = known_offset.or_else(|| utc_offset_hint.and_then(parse_utc_offset_minutes));
+    let target_offset = known_offset
+        .or_else(|| crate::presets::windows_tz_std_offset(preferred_win_tz))
+        .or_else(|| utc_offset_hint.and_then(parse_utc_offset_minutes));
     #[cfg(windows)]
     if let Some(off_min) = target_offset {
         let label = if !preferred_win_tz.is_empty() {
@@ -859,7 +1087,7 @@ pub fn restore_system_timezone_sync(original_tz: &str) {
             return;
         }
         let (_, known_off) = regional_siblings_and_offset(original_tz);
-        if let Some(off_min) = known_off {
+        if let Some(off_min) = known_off.or_else(|| crate::presets::windows_tz_std_offset(original_tz)) {
             let _ = set_timezone_native_offset_fallback(original_tz, off_min);
         }
     }
@@ -918,5 +1146,168 @@ mod tests {
         let empty_with_offset = resolve_best_installed_timezone("", Some("-05:00"));
         assert!(!empty_with_offset.is_empty());
         assert_ne!(empty_with_offset, "UTC");
+    }
+
+    #[test]
+    fn exhaustive_all_cldr_zones_and_countries_never_cross_contaminate() {
+        use crate::geo_data::{
+            ALL_COUNTRY_METADATA, CLDR_IANA_TO_WINDOWS_TZ, WINDOWS_TZ_STD_OFFSETS,
+        };
+        use crate::presets::{get_country_metadata, location_presets, windows_tz_std_offset};
+
+        let installed = enumerate_installed_sync();
+        assert!(
+            installed.len() >= 100,
+            "Expected >= 100 installed Windows timezones, got {}",
+            installed.len()
+        );
+
+        // 0. Verify ALL 3 tables are strictly sorted in ASCII byte order for binary_search
+        //    and ALL 144 Windows Timezone IDs have an explicit geographic region!
+        assert!(CLDR_IANA_TO_WINDOWS_TZ.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(WINDOWS_TZ_STD_OFFSETS.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(ALL_COUNTRY_METADATA.windows(2).all(|w| w[0].0 < w[1].0));
+
+        for &(win_tz, _) in WINDOWS_TZ_STD_OFFSETS {
+            assert_ne!(
+                tz_region(win_tz),
+                TzRegion::Unknown,
+                "Windows TZ '{}' is missing from tz_region() classification!",
+                win_tz
+            );
+        }
+
+        // 1. Verify EVERY SINGLE ONE of the 600 CLDR + IANA tzdb timezones!
+        for &(iana, win_tz) in CLDR_IANA_TO_WINDOWS_TZ {
+            assert_eq!(
+                crate::presets::iana_to_windows_timezone(iana),
+                Some(win_tz),
+                "Binary search lookup failed for IANA '{}'",
+                iana
+            );
+            let expected_std = windows_tz_std_offset(win_tz).unwrap_or_else(|| {
+                panic!(
+                    "Missing standard offset for CLDR Windows TZ '{}' (from IANA '{}')",
+                    win_tz, iana
+                )
+            });
+            let expected_region = tz_region(win_tz);
+            assert_ne!(
+                expected_region,
+                TzRegion::Unknown,
+                "Unclassified CLDR Windows TZ '{}' for IANA '{}'",
+                win_tz,
+                iana
+            );
+
+            let cands = order_candidates(&installed, win_tz, None);
+            assert!(
+                !cands.is_empty(),
+                "No installed candidate found for IANA '{}' -> '{}'",
+                iana,
+                win_tz
+            );
+            // Primary candidate must ALWAYS match the target standard UTC offset!
+            assert_eq!(
+                cands[0].std_offset_minutes, expected_std,
+                "Primary candidate '{}' (offset {}) mismatched expected offset {} for IANA '{}' -> '{}'",
+                cands[0].key_name, cands[0].std_offset_minutes, expected_std, iana, win_tz
+            );
+
+            // Every returned candidate must stay within the same region (or Neutral UTC±XX)
+            for c in &cands {
+                let cr = tz_region(&c.key_name);
+                if expected_region != TzRegion::Neutral {
+                    assert!(
+                        cr == expected_region || cr == TzRegion::Neutral,
+                        "Cross-region contamination! IANA '{}' ('{}', {:?}) included candidate '{}' ({:?})",
+                        iana,
+                        win_tz,
+                        expected_region,
+                        c.key_name,
+                        cr
+                    );
+                }
+            }
+
+            // No European, American, Asian, or Oceanian IANA zone may EVER map to Morocco!
+            if iana.starts_with("Europe/")
+                || iana.starts_with("America/")
+                || iana.starts_with("Asia/")
+                || iana.starts_with("Australia/")
+                || iana.starts_with("Pacific/")
+            {
+                assert!(
+                    !cands
+                        .iter()
+                        .any(|c| c.key_name.eq_ignore_ascii_case("Morocco Standard Time")),
+                    "IANA '{}' ('{}') leaked Morocco Standard Time!",
+                    iana,
+                    win_tz
+                );
+            }
+
+            // Simulate a stripped Windows build where `win_tz` itself is missing from Registry:
+            // verify fallback NEVER cross-contaminates continents and NEVER mismatches offset!
+            let stripped: Vec<InstalledTz> = installed
+                .iter()
+                .filter(|z| !z.key_name.eq_ignore_ascii_case(win_tz))
+                .cloned()
+                .collect();
+            let stripped_cands = order_candidates(&stripped, win_tz, None);
+            for c in &stripped_cands {
+                assert_eq!(
+                    c.std_offset_minutes, expected_std,
+                    "Stripped-Windows fallback '{}' (offset {}) mismatched expected offset {} for IANA '{}' -> '{}'",
+                    c.key_name, c.std_offset_minutes, expected_std, iana, win_tz
+                );
+                let cr = tz_region(&c.key_name);
+                if expected_region != TzRegion::Neutral {
+                    assert!(
+                        cr == expected_region || cr == TzRegion::Neutral,
+                        "Stripped-Windows cross-region contamination! IANA '{}' ('{}', {:?}) fell back to '{}' ({:?})",
+                        iana,
+                        win_tz,
+                        expected_region,
+                        c.key_name,
+                        cr
+                    );
+                }
+            }
+
+            // North American US/CA zones must NEVER include South American timezones!
+            if iana.starts_with("America/New_York")
+                || iana.starts_with("America/Toronto")
+                || iana.starts_with("America/Chicago")
+                || iana.starts_with("America/Los_Angeles")
+            {
+                for c in &cands {
+                    assert!(
+                        !c.key_name.contains("SA ") && !c.key_name.contains("South America"),
+                        "North America zone '{}' leaked South American candidate '{}'",
+                        iana,
+                        c.key_name
+                    );
+                }
+            }
+        }
+
+        // 2. Verify ALL 249 countries have valid positive GeoIDs & non-empty BCP-47 locales!
+        assert!(ALL_COUNTRY_METADATA.len() >= 240);
+        for &(iso, gid, loc) in ALL_COUNTRY_METADATA {
+            assert_eq!(iso.len(), 2);
+            assert!(gid > 0, "Invalid GeoID for {}", iso);
+            assert!(loc.contains('-'), "Invalid locale '{}' for {}", loc, iso);
+            let meta = get_country_metadata(iso);
+            assert_eq!(meta.windows_geo_id, gid);
+        }
+
+        // 3. Verify all built-in Location Presets match CLDR & Country tables!
+        for p in location_presets() {
+            let mapped = crate::presets::iana_to_windows_timezone(&p.iana_timezone);
+            assert!(mapped.is_some(), "Preset {} IANA {} unmapped", p.id, p.iana_timezone);
+            let meta = get_country_metadata(&p.country_code);
+            assert_eq!(meta.windows_geo_id, p.windows_geo_id, "Preset {} GeoID mismatch", p.id);
+        }
     }
 }

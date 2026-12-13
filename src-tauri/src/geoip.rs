@@ -222,6 +222,15 @@ fn parse_freeipapi(d: &Value) -> Option<GeoLocationInfo> {
 }
 
 pub async fn fetch_current_geo_ip() -> Option<GeoLocationInfo> {
+    if let Some(info) = fetch_current_geo_ip_once().await {
+        return Some(info);
+    }
+    // Retry once after 1.2s in case the VPN tunnel just finished switching routes
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    fetch_current_geo_ip_once().await
+}
+
+async fn fetch_current_geo_ip_once() -> Option<GeoLocationInfo> {
     let client = make_client(4500)?;
     let ipv6_handle = tokio::spawn(detect_public_ipv6());
 

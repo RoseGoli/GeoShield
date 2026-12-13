@@ -58,24 +58,24 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 ## Key Features
 
 - **Ultra-Light Native Tauri v2 (Rust + WebView2)** — **5.3 MB** standalone `.exe` (**3.8 MB** installer), **~33 MB RAM**, sub-second startup, and direct Win32 Registry API calls (`winreg`, < 1 ms) with zero Electron/Chromium/Node runtime bloat.
-- **One-Click Automatic Protection** — Detects your VPN public IP with multi-provider failover (`ipwho.is` → `ip.realix.pro` → `ipapi.co` → `ip-api.com` → `freeipapi.com`), syncs Windows timezone (`tzutil`), updates GeoID/Locale, locks hardware Wi-Fi/GPS location fallback, and refreshes all shields immediately.
+- **One-Click Worldwide Protection (600 IANA Zones · 249 Countries)** — Detects your VPN public IP with multi-provider failover (`ipwho.is` → `ip.realix.pro` → `ipapi.co` → `ip-api.com` → `freeipapi.com`), maps all **600 Unicode CLDR + IANA tzdb** timezones across all **144 Windows timezones** with strict region-isolated fallback (works even on stripped Windows builds without cross-continent drift), updates official Microsoft Windows **GeoID & BCP-47 Locale for all 249 ISO countries**, locks hardware Wi-Fi/GPS location fallback, and refreshes all shields immediately.
 - **Wi-Fi-Safe Universal VPN Kill Switch** — Supports all Windows VPN clients (WireGuard, OpenVPN, V2Ray/v2RayTun, Sing-Box, Clash, Hiddify, Proton, Mullvad, Windscribe, Nord, Tailscale, WARP, IKEv2/PPP/TUN, etc.). If your VPN drops, GeoShield blocks browsers, WebRTC STUN, HTTP, and IPv6 on physical adapters **without modifying Windows Firewall's global `DefaultOutboundAction`**—so Wi-Fi, DHCP, LAN, and VPN client reconnects never lock out.
 - **Guaranteed Restore on Quit, Crash & PC Shutdown** — Synchronously restores original timezone, GeoID, locale, browser policies, DNS policy, and removes all GeoShield firewall rules on app quit or Windows shutdown/logoff (`SetConsoleCtrlHandler`), plus arms a crash-safe `RunOnce` boot recovery script for sudden power loss.
 - **Custom Profiles (Max Privacy Default)** — Includes **Max Privacy** (active by default: Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync) and **Balanced**, with full CRUD, drag-and-drop & arrow reordering, and quick switching from the main view or system tray.
 - **Instant Atomic In-Place Updates (~5.3 MB)** — Checks GitHub Releases directly inside the app, validates the downloaded Windows PE binary (`MZ`), atomically swaps the running executable in-place via native NTFS rename + `ShellExecuteW` (zero uninstall/reinstall and zero external update scripts), and relaunches cleanly.
 - **OS-Level WebRTC Leak Prevention + Native Rust STUN Probe** — Writes Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, and Firefox**, enforces Windows Firewall UDP STUN blocks, and includes a built-in native Rust **RFC 5389 UDP STUN client**.
 - **DNS & IPv6 Leak Prevention** — Disables Windows **Smart Multi-Homed Name Resolution**, blocks outbound TCP/UDP port `53` on physical non-VPN adapters, optionally blocks global IPv6 (`2000::/3`) on IPv4-only VPNs, and flushes the DNS cache.
-- **Bundled Browser Companion Extension** — Optional Manifest V3 extension (`browser-companion/`) synced over a localhost-only HTTP bridge (`127.0.0.1:47821`) for exact `navigator.geolocation` coordinate spoofing (with realistic ±35m jitter) and `Intl.DateTimeFormat` alignment.
+- **Bundled Browser Companion Extension** — Optional Manifest V3 extension (`browser-companion/`) synced over a localhost-only HTTP bridge (`127.0.0.1:47821`) for exact `navigator.geolocation` coordinate spoofing (with realistic ±35m jitter), `Intl.DateTimeFormat` alignment, and dynamic DST-accurate `Date.prototype.getTimezoneOffset()` spoofing.
 - **Run as Administrator by Default** — Embeds `requireAdministrator` in the Windows manifest so double-clicking prompts UAC cleanly for full OS-level Timezone, Firewall, and Registry protection.
 
 ---
 
 ## Download & Installation
 
-1. Open the **[Latest Release (v2.1.5)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Open the **[Latest Release (v2.2.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
    - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**5.3 MB**, no install required, supports instant in-place updates)
-   - **[`GeoShield-Setup-2.1.5.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.1.5.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
+   - **[`GeoShield-Setup-2.2.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.2.0.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
 3. Double-click to launch and accept the Windows Administrator UAC prompt.
 
 ### Optional: Browser Companion Extension (Chrome / Edge / Brave)
@@ -137,7 +137,7 @@ npm run build
 ```
 Build outputs are generated in `src-tauri/target/release/`:
 - `geoshield.exe` — Standalone portable executable (~5.3 MB)
-- `bundle/nsis/GeoShield_2.1.5_x64-setup.exe` — NSIS Windows installer (~3.8 MB)
+- `bundle/nsis/GeoShield_2.2.0_x64-setup.exe` — NSIS Windows installer (~3.8 MB)
 
 GitHub Actions automatically builds and attaches both binaries on every `v*` tag push via [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml).
 
