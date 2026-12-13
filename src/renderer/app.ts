@@ -126,6 +126,8 @@
   let lastFlagCode: string | null | undefined = undefined;
   let lastProfilesSig = '';
   let lastLogSig = '';
+  let prevProtectionEnabled: boolean | null = null;
+  let showBrowserPolicyNotice = false;
 
   interface ShieldInfo {
     title: string;
@@ -680,7 +682,21 @@
     byId<HTMLButtonElement>('headerAdminPill').classList.toggle('hidden', !needsAdmin);
     byId<HTMLButtonElement>('btnSettingsRunAdmin').classList.toggle('hidden', !needsAdmin);
 
-    // Notice / Kill Switch / Update Strip
+    // Trigger a one-time dismissible notice when browser DNS/WebRTC policies are newly applied
+    // or on first run after an app upgrade so open Chromium/Firefox sessions reload cleanly.
+    const policyNoticeKey = `geoshield_policy_notice_${state.updateState.currentVersion}`;
+    if (enabled && state.isAdmin) {
+      const justEnabled = prevProtectionEnabled === false;
+      const firstRunOnVersion = !localStorage.getItem(policyNoticeKey);
+      if (justEnabled || firstRunOnVersion) {
+        showBrowserPolicyNotice = true;
+      }
+    } else if (!enabled) {
+      showBrowserPolicyNotice = false;
+    }
+    prevProtectionEnabled = enabled;
+
+    // Notice / Kill Switch / Update / Browser Policy Strip
     const alertStrip = byId<HTMLDivElement>('alertStrip');
     const alertText = byId<HTMLSpanElement>('alertText');
     const alertAction = byId<HTMLButtonElement>('btnAlertAction');
@@ -698,6 +714,11 @@
       alertStrip.className = 'notice-bar';
       alertText.textContent = 'No active VPN tunnel detected';
       alertAction.classList.add('hidden');
+    } else if (showBrowserPolicyNotice) {
+      alertStrip.className = 'notice-bar update-info';
+      alertText.textContent = 'DNS/WebRTC policy updated — reload chrome://policy or restart browser';
+      alertAction.textContent = 'Copy & OK';
+      alertAction.classList.remove('hidden');
     } else {
       alertStrip.className = 'notice-bar hidden';
     }
@@ -901,6 +922,20 @@
       if (currentState?.updateState.status === 'available') {
         const res = await window.geoShield.installUpdate();
         showToast(res.message);
+        return;
+      }
+      if (showBrowserPolicyNotice) {
+        showBrowserPolicyNotice = false;
+        if (currentState) {
+          localStorage.setItem(`geoshield_policy_notice_${currentState.updateState.currentVersion}`, '1');
+        }
+        try {
+          await navigator.clipboard.writeText('chrome://policy');
+          showToast('Copied chrome://policy — open it & click Reload policies', 3600);
+        } catch {
+          showToast('Open chrome://policy & click Reload policies (or restart browser)', 3600);
+        }
+        if (currentState) renderState(currentState);
       }
     });
 

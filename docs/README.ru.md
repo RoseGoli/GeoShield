@@ -20,10 +20,10 @@
   <!-- Language Switcher -->
   <p>
     🌐 <strong>Язык:</strong>
-    &nbsp;<a href="../README.md">🇬🇧 English</a>
-    &nbsp;|&nbsp;<strong>🇷🇺 Русский</strong>
-    &nbsp;|&nbsp;<a href="README.fa.md">🇮🇷 فارسی</a>
-    &nbsp;|&nbsp;<a href="README.ar.md">🇸🇦 العربية</a>
+    &nbsp;<a href="../README.md"><img src="flags/gb.svg" width="18" height="12" alt="EN" /> English</a>
+    &nbsp;|&nbsp;<strong><img src="flags/ru.svg" width="18" height="12" alt="RU" /> Русский</strong>
+    &nbsp;|&nbsp;<a href="README.fa.md"><img src="flags/ir.svg" width="18" height="12" alt="FA" /> فارسی</a>
+    &nbsp;|&nbsp;<a href="README.ar.md"><img src="flags/sa.svg" width="18" height="12" alt="AR" /> العربية</a>
   </p>
 
   <!-- Quick Navigation Menu -->
@@ -102,11 +102,11 @@
 <a id="download"></a>
 ## ⬇️ Скачать и установить
 
-Откройте **[последний релиз (v2.8.1)](https://github.com/RoseGoli/GeoShield/releases/latest)** и выберите вашу платформу:
+Откройте **[последний релиз (v2.8.2)](https://github.com/RoseGoli/GeoShield/releases/latest)** и выберите вашу платформу:
 
 ### 🪟 Windows 10 / 11 (x64)
 - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Портативный исполняемый файл (**~5.6 МБ**, без установки, мгновенные автообновления)
-- **[`GeoShield-Setup-2.8.1.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.1.exe)** — Лёгкий установщик NSIS (**~4.2 МБ**) с ярлыками в «Пуск» и на Рабочий стол
+- **[`GeoShield-Setup-2.8.2.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.2.exe)** — Лёгкий установщик NSIS (**~4.2 МБ**) с ярлыками в «Пуск» и на Рабочий стол
 
 > 💡 В манифест Windows вшит `requireAdministrator`, поэтому при запуске автоматически запрашиваются права администратора (UAC) для полной защиты часового пояса, файрвола и реестра.
 
@@ -116,9 +116,9 @@
   chmod +x GeoShield-Linux-x86_64.AppImage
   ./GeoShield-Linux-x86_64.AppImage
   ```
-- **[`GeoShield-Linux-2.8.1-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.1-amd64.deb)** — Нативный пакет для Debian / Ubuntu / Mint / Pop!_OS (**~3.0 МБ**):
+- **[`GeoShield-Linux-2.8.2-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.2-amd64.deb)** — Нативный пакет для Debian / Ubuntu / Mint / Pop!_OS (**~3.0 МБ**):
   ```bash
-  sudo apt install ./GeoShield-Linux-2.8.1-amd64.deb
+  sudo apt install ./GeoShield-Linux-2.8.2-amd64.deb
   ```
 
 > 💡 В Linux нажмите **Run as Admin** внутри приложения для безопасного повышения прав через Polkit (`pkexec`) — либо запускайте напрямую через `sudo ./GeoShield-Linux-x86_64.AppImage` (GeoShield сам пробрасывает `DISPLAY` и `XAUTHORITY`).

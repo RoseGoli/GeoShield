@@ -1428,7 +1428,7 @@ impl Coordinator {
                 details: format!(
                     "{}VPN DNS: {}.",
                     if doh_active {
-                        "Browser DoH locked to ECS-free Cloudflare/Quad9 (no real subnet leak) & Smart Multi-Homed disabled. "
+                        "Browser DoH set to ECS-free Cloudflare (1.1.1.1 / 1.0.0.1, automatic fallback) & Smart Multi-Homed disabled. Reload chrome://policy or restart open browsers if just updated. "
                     } else {
                         "Smart Multi-Homed disabled & browser physical port 53 blocked. "
                     },

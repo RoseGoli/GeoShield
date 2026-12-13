@@ -20,10 +20,10 @@
   <!-- Language Switcher -->
   <p>
     🌐 <strong>اللغة:</strong>
-    &nbsp;<a href="../README.md">🇬🇧 English</a>
-    &nbsp;|&nbsp;<a href="README.ru.md">🇷🇺 Русский</a>
-    &nbsp;|&nbsp;<a href="README.fa.md">🇮🇷 فارسی</a>
-    &nbsp;|&nbsp;<strong>🇸🇦 العربية</strong>
+    &nbsp;<a href="../README.md"><img src="flags/gb.svg" width="18" height="12" alt="EN" /> English</a>
+    &nbsp;|&nbsp;<a href="README.ru.md"><img src="flags/ru.svg" width="18" height="12" alt="RU" /> Русский</a>
+    &nbsp;|&nbsp;<a href="README.fa.md"><img src="flags/ir.svg" width="18" height="12" alt="FA" /> فارسی</a>
+    &nbsp;|&nbsp;<strong><img src="flags/sa.svg" width="18" height="12" alt="AR" /> العربية</strong>
   </p>
 
   <!-- Quick Navigation Menu -->
@@ -104,11 +104,11 @@
 <a id="download"></a>
 ## ⬇️ التحميل والتثبيت
 
-افتح صفحة **[أحدث إصدار (v2.8.1)](https://github.com/RoseGoli/GeoShield/releases/latest)** واختر نظامك:
+افتح صفحة **[أحدث إصدار (v2.8.2)](https://github.com/RoseGoli/GeoShield/releases/latest)** واختر نظامك:
 
 ### 🪟 Windows 10 / 11 (x64)
 - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — ملف تنفيذي محمول واحد (**~5.6 ميجابايت**، لا يحتاج تثبيتاً، يدعم التحديث الفوري)
-- **[`GeoShield-Setup-2.8.1.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.1.exe)** — مثبّت NSIS خفيف (**~4.2 ميجابايت**) مع اختصارات قائمة ابدأ وسطح المكتب
+- **[`GeoShield-Setup-2.8.2.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.2.exe)** — مثبّت NSIS خفيف (**~4.2 ميجابايت**) مع اختصارات قائمة ابدأ وسطح المكتب
 
 > 💡 يتضمن إصدار Windows صلاحية `requireAdministrator` تلقائياً ليطلب موافقة UAC عند التشغيل لتفعيل الحماية الكاملة للوقت والجدار الناري والسجل.
 
@@ -124,12 +124,12 @@ chmod +x GeoShield-Linux-x86_64.AppImage
 
 <div dir="rtl">
 
-- **[`GeoShield-Linux-2.8.1-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.1-amd64.deb)** — حزمة أصلية لأنظمة Debian / Ubuntu / Mint / Pop!_OS (**~3.0 ميجابايت**):
+- **[`GeoShield-Linux-2.8.2-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.2-amd64.deb)** — حزمة أصلية لأنظمة Debian / Ubuntu / Mint / Pop!_OS (**~3.0 ميجابايت**):
 
 </div>
 
 ```bash
-sudo apt install ./GeoShield-Linux-2.8.1-amd64.deb
+sudo apt install ./GeoShield-Linux-2.8.2-amd64.deb
 ```
 
 <div dir="rtl">

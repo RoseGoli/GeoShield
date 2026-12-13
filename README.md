@@ -20,10 +20,10 @@
   <!-- Language Switcher -->
   <p>
     🌐 <strong>Language:</strong>
-    &nbsp;<strong>🇬🇧 English</strong>
-    &nbsp;|&nbsp;<a href="docs/README.ru.md">🇷🇺 Русский</a>
-    &nbsp;|&nbsp;<a href="docs/README.fa.md">🇮🇷 فارسی</a>
-    &nbsp;|&nbsp;<a href="docs/README.ar.md">🇸🇦 العربية</a>
+    &nbsp;<strong><img src="docs/flags/gb.svg" width="18" height="12" alt="EN" /> English</strong>
+    &nbsp;|&nbsp;<a href="docs/README.ru.md"><img src="docs/flags/ru.svg" width="18" height="12" alt="RU" /> Русский</a>
+    &nbsp;|&nbsp;<a href="docs/README.fa.md"><img src="docs/flags/ir.svg" width="18" height="12" alt="FA" /> فارسی</a>
+    &nbsp;|&nbsp;<a href="docs/README.ar.md"><img src="docs/flags/sa.svg" width="18" height="12" alt="AR" /> العربية</a>
   </p>
 
   <!-- Quick Navigation Menu -->
@@ -102,11 +102,11 @@ Flip one master power switch: GeoShield detects your active VPN exit IP, aligns 
 <a id="download"></a>
 ## ⬇️ Download & Installation
 
-Open the **[Latest Release (v2.8.1)](https://github.com/RoseGoli/GeoShield/releases/latest)** and pick your platform:
+Open the **[Latest Release (v2.8.2)](https://github.com/RoseGoli/GeoShield/releases/latest)** and pick your platform:
 
 ### 🪟 Windows 10 / 11 (x64)
 - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**~5.6 MB**, no installation required, instant in-place updates)
-- **[`GeoShield-Setup-2.8.1.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.1.exe)** — Lightweight NSIS installer (**~4.2 MB**) with Start Menu & Desktop shortcut
+- **[`GeoShield-Setup-2.8.2.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.2.exe)** — Lightweight NSIS installer (**~4.2 MB**) with Start Menu & Desktop shortcut
 
 > 💡 GeoShield embeds `requireAdministrator` on Windows so launching prompts UAC automatically for full OS-level Timezone, Firewall, and Registry protection.
 
@@ -116,9 +116,9 @@ Open the **[Latest Release (v2.8.1)](https://github.com/RoseGoli/GeoShield/relea
   chmod +x GeoShield-Linux-x86_64.AppImage
   ./GeoShield-Linux-x86_64.AppImage
   ```
-- **[`GeoShield-Linux-2.8.1-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.1-amd64.deb)** — Native Debian / Ubuntu / Mint / Pop!_OS package (**~3.0 MB**):
+- **[`GeoShield-Linux-2.8.2-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.2-amd64.deb)** — Native Debian / Ubuntu / Mint / Pop!_OS package (**~3.0 MB**):
   ```bash
-  sudo apt install ./GeoShield-Linux-2.8.1-amd64.deb
+  sudo apt install ./GeoShield-Linux-2.8.2-amd64.deb
   ```
 
 > 💡 On Linux, click **Run as Admin** inside GeoShield to elevate cleanly via Polkit (`pkexec`)—or launch directly with `sudo ./GeoShield-Linux-x86_64.AppImage` (GeoShield automatically bridges `DISPLAY`/`XAUTHORITY` for X11/Wayland).
