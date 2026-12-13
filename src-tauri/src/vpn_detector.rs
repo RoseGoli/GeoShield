@@ -304,7 +304,7 @@ fn read_linux_resolv_dns() -> Vec<String> {
         for line in content.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("nameserver") {
-                let ip = rest.trim().split_whitespace().next().unwrap_or("");
+                let ip = rest.split_whitespace().next().unwrap_or("");
                 if !ip.is_empty() && !dns.contains(&ip.to_string()) {
                     dns.push(ip.to_string());
                 }

@@ -35,8 +35,8 @@ jobs:
       - name: Install UI dependencies
         run: npm ci
 
-      - name: TypeScript typecheck
-        run: npm run typecheck
+      - name: TypeScript typecheck & UI build
+        run: npm run typecheck && npm run build:ui
 
       - name: Rust unit tests (Windows)
         working-directory: src-tauri

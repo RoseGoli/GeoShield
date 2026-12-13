@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use crate::models::RegistryBackupEntry;
 use std::path::Path;
 #[cfg(windows)]
@@ -190,37 +191,6 @@ pub fn restore_registry_entry(entry: &RegistryBackupEntry) -> bool {
     }
 }
 
-#[cfg(not(windows))]
-pub fn query_registry_value(key_path: &str, value_name: &str) -> RegistryBackupEntry {
-    RegistryBackupEntry {
-        key_path: key_path.to_string(),
-        value_name: value_name.to_string(),
-        existed: false,
-        value_type: None,
-        value_data: None,
-    }
-}
-
-#[cfg(not(windows))]
-pub fn set_registry_sz(_key_path: &str, _value_name: &str, _data: &str) -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-pub fn set_registry_dword(_key_path: &str, _value_name: &str, _data: u32) -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-pub fn delete_registry_value(_key_path: &str, _value_name: &str) -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-pub fn restore_registry_entry(_entry: &RegistryBackupEntry) -> bool {
-    false
-}
-
 /// Launches the current executable elevated via Windows UAC (`runas`).
 #[cfg(windows)]
 pub fn relaunch_as_admin() -> Result<(), String> {
@@ -317,6 +287,7 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 pub fn escape_ps_single_quoted(val: &str) -> String {
     val.replace('\'', "''")
 }
@@ -419,6 +390,3 @@ pub fn broadcast_intl_change() {
         SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, intl.as_ptr() as isize);
     }
 }
-
-#[cfg(not(windows))]
-pub fn broadcast_intl_change() {}

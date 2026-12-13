@@ -65,8 +65,8 @@ extern "C" fn unix_signal_handler(_sig: libc::c_int) {
 #[cfg(unix)]
 fn register_unix_shutdown_handler() {
     unsafe {
-        libc::signal(libc::SIGTERM, unix_signal_handler as usize);
-        libc::signal(libc::SIGINT, unix_signal_handler as usize);
+        libc::signal(libc::SIGTERM, unix_signal_handler as *const () as usize);
+        libc::signal(libc::SIGINT, unix_signal_handler as *const () as usize);
     }
 }
 
