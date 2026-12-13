@@ -33,6 +33,9 @@ const CHROMIUM_POLICY_KEYS: &[&str] = &[
 const FIREFOX_PREF_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox\\Preferences";
 const DNS_CLIENT_POLICY_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient";
 const STARTUP_RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const ECS_FREE_DOH_TEMPLATES: &str =
+    "https://cloudflare-dns.com/dns-query https://dns.quad9.net/dns-query";
+const FIREFOX_DOH_URI: &str = "https://mozilla.cloudflare-dns.com/dns-query";
 
 const STUN_UDP_PORTS: &str = "3478,3479,5349,19302-19309";
 const WEBRTC_RULE_PREFIX: &str = "GeoShield_WebRTC_";
@@ -446,6 +449,13 @@ pub fn is_smart_multihomed_disabled() -> bool {
     e.existed && e.value_data.as_deref() == Some("1")
 }
 
+pub fn is_ecs_free_doh_policy_active() -> bool {
+    CHROMIUM_POLICY_KEYS.iter().any(|k| {
+        let e = query_registry_value(k, "DnsOverHttpsMode");
+        e.existed && e.value_data.as_deref() == Some("secure")
+    })
+}
+
 pub async fn enable_dns_ip_protection(
     block_ipv6_leak: bool,
     vpn_status: &VpnStatus,
@@ -459,6 +469,34 @@ pub async fn enable_dns_ip_protection(
     let backup = query_registry_value(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution");
     snapshot.add_registry_backup_once(backup);
     set_registry_dword(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution", 1);
+
+    // Enable Windows 11 automatic DoH upgrade when available
+    let doh_os_backup = query_registry_value(DNS_CLIENT_POLICY_KEY, "EnableAutoDoh");
+    snapshot.add_registry_backup_once(doh_os_backup);
+    set_registry_dword(DNS_CLIENT_POLICY_KEY, "EnableAutoDoh", 2);
+
+    // Enforce ECS-free encrypted DNS-over-HTTPS (Cloudflare + Quad9) in Chrome, Edge, Brave,
+    // Vivaldi, Opera, and Firefox while VPN is connected!
+    // Completely eliminates EDNS Client Subnet (ECS) leaks & transparent ISP UDP-53 hijacking!
+    if vpn_status.connected {
+        for key in CHROMIUM_POLICY_KEYS {
+            snapshot.add_registry_backup_once(query_registry_value(key, "DnsOverHttpsMode"));
+            snapshot.add_registry_backup_once(query_registry_value(key, "DnsOverHttpsTemplates"));
+            set_registry_sz(key, "DnsOverHttpsMode", "secure");
+            set_registry_sz(key, "DnsOverHttpsTemplates", ECS_FREE_DOH_TEMPLATES);
+        }
+        snapshot.add_registry_backup_once(query_registry_value(FIREFOX_PREF_KEY, "network.trr.mode"));
+        snapshot.add_registry_backup_once(query_registry_value(FIREFOX_PREF_KEY, "network.trr.uri"));
+        snapshot.add_registry_backup_once(query_registry_value(
+            FIREFOX_PREF_KEY,
+            "network.trr.bootstrapAddr",
+        ));
+        set_registry_dword(FIREFOX_PREF_KEY, "network.trr.mode", 3);
+        set_registry_sz(FIREFOX_PREF_KEY, "network.trr.uri", FIREFOX_DOH_URI);
+        set_registry_sz(FIREFOX_PREF_KEY, "network.trr.bootstrapAddr", "1.1.1.1");
+    } else {
+        restore_browser_doh_policies(snapshot);
+    }
 
     remove_firewall_rules_matching(snapshot, |r| {
         r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
@@ -548,6 +586,21 @@ pub async fn enable_dns_ip_protection(
     ActionResult::ok("DNS & IPv6 leak protection applied.")
 }
 
+pub fn restore_browser_doh_policies(snapshot: &SystemStateSnapshot) {
+    for entry in &snapshot.registry_backups {
+        let is_chromium_doh = CHROMIUM_POLICY_KEYS
+            .iter()
+            .any(|k| entry.key_path.eq_ignore_ascii_case(k))
+            && (entry.value_name.eq_ignore_ascii_case("DnsOverHttpsMode")
+                || entry.value_name.eq_ignore_ascii_case("DnsOverHttpsTemplates"));
+        let is_ff_doh = entry.key_path.eq_ignore_ascii_case(FIREFOX_PREF_KEY)
+            && entry.value_name.starts_with("network.trr.");
+        if is_chromium_doh || is_ff_doh {
+            restore_registry_entry(entry);
+        }
+    }
+}
+
 pub async fn disable_and_restore_dns_ip(snapshot: &mut SystemStateSnapshot, is_admin: bool) {
     if !is_admin {
         return;
@@ -557,6 +610,7 @@ pub async fn disable_and_restore_dns_ip(snapshot: &mut SystemStateSnapshot, is_a
             restore_registry_entry(entry);
         }
     }
+    restore_browser_doh_policies(snapshot);
     tokio::join!(
         async {
             remove_firewall_rules_matching(snapshot, |r| {

@@ -225,17 +225,49 @@ pub fn relaunch_as_admin() -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-const LINUX_ROOT_READY_STAMP: &str = "/tmp/geoshield-root-ready";
+fn find_desktop_user_xauthority() -> Option<String> {
+    if let Ok(xa) = std::env::var("XAUTHORITY") {
+        if !xa.trim().is_empty() && Path::new(&xa).is_file() {
+            return Some(xa);
+        }
+    }
+    let uid = unsafe { libc::getuid() };
+    let run_dir = format!("/run/user/{}", uid);
+    if let Ok(entries) = std::fs::read_dir(&run_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(".mutter-Xwaylandauth")
+                || name.starts_with("xauth_")
+                || name == "Xauthority"
+            {
+                let p = entry.path();
+                if p.is_file() {
+                    return Some(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    [
+        format!("{}/gdm/Xauthority", run_dir),
+        format!("{}/.Xauthority", home),
+    ]
+    .into_iter()
+    .find(|candidate| Path::new(candidate).is_file())
+}
 
 /// Launches the current executable elevated via Polkit (`pkexec`) with:
-/// - `xhost +SI:localuser:root` so root can open an X11/XWayland window on Ubuntu/Fedora/Arch/Wayland
+/// - Auto-discovered `XAUTHORITY` + `xhost +SI:localuser:root` (works on X11, XWayland & Wayland)
+/// - Real file-backed stderr (ZERO `SIGPIPE` when parent exits after handoff!)
+/// - Preserves Polkit login session (no `setsid()` breaking Polkit agent)
 /// - WebKitGTK root/sandbox/DMA-BUF safety env vars (prevents bwrap/EGL SIGSEGV)
-/// - `setsid()` detachment so parent exit never sends SIGHUP to the elevated app
 /// - User config & Desktop path preservation (`GEOSHIELD_USER_CONFIG_HOME`, `GEOSHIELD_USER_DESKTOP`)
-/// - Startup handshake (`/tmp/geoshield-root-ready`) so Cancel/failure NEVER crashes or closes the app!
+/// - Unique per-attempt post-GTK ready handshake (`GEOSHIELD_READY_STAMP`) so Cancel/GTK errors
+///   NEVER crash or close the running non-root window!
 #[cfg(target_os = "linux")]
 pub async fn relaunch_as_admin_async() -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
     let has_pkexec = Path::new("/usr/bin/pkexec").exists()
@@ -248,7 +280,8 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
             .unwrap_or(false);
     if !has_pkexec {
         return Err(
-            "pkexec (Polkit) is not installed. Run GeoShield with: sudo -E geoshield".to_string(),
+            "pkexec (Polkit) is not installed. Run GeoShield from terminal: sudo geoshield"
+                .to_string(),
         );
     }
 
@@ -259,12 +292,20 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| "Unable to determine executable path.".to_string())?;
 
-    // Remove any stale root-ready stamp before spawning
-    let _ = std::fs::remove_file(LINUX_ROOT_READY_STAMP);
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis()
+    );
+    let ready_stamp = format!("/tmp/geoshield-ready-{}", nonce);
+    let err_log_path = format!("/tmp/geoshield-elevate-{}.err", nonce);
+    let _ = std::fs::remove_file(&ready_stamp);
+    let _ = std::fs::remove_file(&err_log_path);
 
     let display = std::env::var("DISPLAY").ok().filter(|s| !s.trim().is_empty());
+    let xauth = find_desktop_user_xauthority();
     if display.is_some() {
-        // Grant local root access to current X11/XWayland display (standard safe desktop pattern)
+        // Grant local root access to current X11/XWayland display (if xhost is installed)
         let _ = Command::new("xhost")
             .arg("+SI:localuser:root")
             .stdout(Stdio::null())
@@ -287,7 +328,10 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
         }
     }
 
-    for var in ["XAUTHORITY", "XDG_CURRENT_DESKTOP", "LANG"] {
+    if let Some(ref xa) = xauth {
+        args.push(format!("XAUTHORITY={}", xa));
+    }
+    for var in ["XDG_CURRENT_DESKTOP", "LANG"] {
         if let Ok(val) = std::env::var(var) {
             if !val.is_empty() {
                 args.push(format!("{}={}", var, val));
@@ -313,6 +357,9 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
         }
     }
 
+    // Unique post-GTK readiness handshake stamp
+    args.push(format!("GEOSHIELD_READY_STAMP={}", ready_stamp));
+
     // WebKitGTK root/sandbox/DMA-BUF crash guards
     args.push("WEBKIT_DISABLE_DMABUF_RENDERER=1".to_string());
     args.push("WEBKIT_DISABLE_COMPOSITING_MODE=1".to_string());
@@ -324,32 +371,52 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
 
     args.push(exe.to_string_lossy().to_string());
 
-    let mut cmd = Command::new("pkexec");
-    cmd.args(&args)
+    // Redirect stderr to a real file (NEVER a pipe!) so when parent exits after handoff,
+    // GTK/Fontconfig warnings NEVER kill the elevated child with SIGPIPE!
+    let stderr_io = match OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&err_log_path)
+    {
+        Ok(f) => {
+            let _ = std::fs::set_permissions(&err_log_path, std::fs::Permissions::from_mode(0o666));
+            Stdio::from(f)
+        }
+        Err(_) => Stdio::null(),
+    };
+
+    let mut child = Command::new("pkexec")
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    // Detach into its own session so parent exit never sends SIGHUP to pkexec / root GeoShield
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-
-    let mut child = cmd
+        .stderr(stderr_io)
         .spawn()
         .map_err(|e| format!("Failed to start pkexec: {}", e))?;
 
-    // Wait until EITHER the elevated GeoShield signals readiness OR pkexec exits with error/cancel
+    // Wait until EITHER the elevated GeoShield's GTK window initializes cleanly OR pkexec exits
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while std::time::Instant::now() < deadline {
-        if Path::new(LINUX_ROOT_READY_STAMP).exists() {
-            let _ = std::fs::remove_file(LINUX_ROOT_READY_STAMP);
+        if Path::new(&ready_stamp).exists() {
+            // Brief settle pause so the new root window is mapped on screen before we close
+            tokio::time::sleep(Duration::from_millis(250)).await;
             return Ok(());
         }
         match child.try_wait() {
             Ok(Some(status)) => {
+                let err_detail = std::fs::read_to_string(&err_log_path)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|l| {
+                        let lo = l.to_lowercase();
+                        !lo.contains("fontconfig warning") && !lo.contains("atk-bridge")
+                    })
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let _ = std::fs::remove_file(&err_log_path);
+                let _ = std::fs::remove_file(&ready_stamp);
+
                 if status.success() {
                     return Ok(());
                 }
@@ -357,8 +424,11 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
                 if code == 126 {
                     return Err("Elevation cancelled by user.".to_string());
                 }
+                if !err_detail.is_empty() {
+                    return Err(format!("Elevation failed (exit {}): {}", code, err_detail));
+                }
                 return Err(format!(
-                    "pkexec failed (exit {}). You can also launch from terminal: sudo -E {}",
+                    "pkexec failed (exit {}). You can also run from terminal: sudo {}",
                     code,
                     exe.file_name()
                         .and_then(|n| n.to_str())
@@ -377,15 +447,17 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
     Err("Timed out waiting for elevated GeoShield window to start.".to_string())
 }
 
+/// Signals to the non-root launcher that the elevated GTK/WebView window is initialized and ready.
 #[cfg(target_os = "linux")]
 pub fn signal_linux_root_ready() {
     if is_administrator() {
-        let _ = std::fs::write(LINUX_ROOT_READY_STAMP, "ready\n");
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            LINUX_ROOT_READY_STAMP,
-            std::fs::Permissions::from_mode(0o644),
-        );
+        if let Ok(stamp) = std::env::var("GEOSHIELD_READY_STAMP") {
+            if stamp.starts_with("/tmp/geoshield-ready-") {
+                let _ = std::fs::write(&stamp, "ready\n");
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&stamp, std::fs::Permissions::from_mode(0o644));
+            }
+        }
     }
 }
 

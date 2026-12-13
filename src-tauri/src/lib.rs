@@ -207,17 +207,19 @@ async fn relaunch_admin(
 
     #[cfg(target_os = "linux")]
     {
-        // Release single-instance lock so the elevated instance can start, while keeping THIS
-        // window alive until root GeoShield confirms startup (or re-acquiring on Cancel/error!).
+        // Stop bridge (freeing port 47821) & release single-instance lock BEFORE spawning root,
+        // while keeping this window alive until root's GTK window confirms readiness.
+        // If user cancels pkexec, seamlessly restore bridge + lock without crashing or closing!
+        coord.pause_for_relaunch().await;
         win_utils::release_single_instance_mutex();
         match win_utils::relaunch_as_admin_async().await {
             Ok(_) => {
-                coord.restore_sync_for_shutdown();
                 app.exit(0);
                 Ok(ActionResult::ok("Elevated instance started."))
             }
             Err(e) => {
                 let _ = win_utils::acquire_single_instance_mutex();
+                coord.resume_after_cancelled_relaunch().await;
                 Ok(ActionResult::err(e))
             }
         }
@@ -388,9 +390,6 @@ pub fn run() {
         return;
     }
 
-    #[cfg(target_os = "linux")]
-    win_utils::signal_linux_root_ready();
-
     let coord = Coordinator::new();
     let _ = GLOBAL_COORDINATOR.set(Arc::clone(&coord));
 
@@ -469,6 +468,9 @@ pub fn run() {
             if setup_tray(&handle, Arc::clone(&coord_setup)).is_ok() {
                 TRAY_AVAILABLE.store(true, Ordering::SeqCst);
             }
+            // Signal non-root launcher ONLY AFTER GTK + WebView window have initialized cleanly!
+            #[cfg(target_os = "linux")]
+            win_utils::signal_linux_root_ready();
             #[cfg(unix)]
             spawn_unix_shutdown_signal_listener(Arc::clone(&coord_setup), handle.clone());
             let c = Arc::clone(&coord_setup);

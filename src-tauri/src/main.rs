@@ -56,6 +56,11 @@ fn init_linux_webkit_guards() {
 
     let is_root = unsafe { libc::geteuid() == 0 };
     if is_root {
+        // Ignore SIGHUP so when the non-root launcher exits after handoff, the elevated
+        // root GeoShield window is NEVER killed by terminal/session hangup!
+        unsafe {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
         if std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_none() {
             std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
         }

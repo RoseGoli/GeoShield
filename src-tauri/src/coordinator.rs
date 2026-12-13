@@ -529,6 +529,7 @@ impl Coordinator {
                     };
                     if let Some(mut snap) = snap_opt {
                         if is_admin {
+                            protections::restore_browser_doh_policies(&snap);
                             protections::remove_firewall_rules_matching(&mut snap, |r| {
                                 r.starts_with("GeoShield_DNS_")
                                     || r == "GeoShield_IPv6_Block_Outbound"
@@ -1041,6 +1042,31 @@ impl Coordinator {
         ActionResult::ok("System defaults restored.")
     }
 
+    /// Stops the local bridge (freeing port 47821) prior to Linux `pkexec` elevation handoff.
+    #[cfg(target_os = "linux")]
+    pub async fn pause_for_relaunch(&self) {
+        let mut st = self.state.lock().await;
+        st.bridge.stop();
+        st.is_restoring_on_exit = true;
+    }
+
+    /// Resumes the local bridge if the user cancels or fails Linux `pkexec` elevation.
+    #[cfg(target_os = "linux")]
+    pub async fn resume_after_cancelled_relaunch(&self) {
+        let (enabled, port) = {
+            let mut st = self.state.lock().await;
+            st.is_restoring_on_exit = false;
+            (st.settings.local_bridge_enabled, st.settings.local_bridge_port)
+        };
+        if enabled {
+            let mut st = self.state.lock().await;
+            if !st.bridge.is_running() {
+                st.bridge.start(port).await;
+            }
+        }
+        self.emit_state().await;
+    }
+
     /// Synchronous shutdown/exit cleanup (called on Quit or Windows Shutdown).
     pub fn restore_sync_for_shutdown(&self) {
         if let Ok(mut st) = self.state.try_lock() {
@@ -1134,6 +1160,7 @@ impl Coordinator {
     ) -> LeakReport {
         let webrtc_policy = protections::is_webrtc_policy_active();
         let smhnr_disabled = protections::is_smart_multihomed_disabled();
+        let doh_active = protections::is_ecs_free_doh_policy_active();
 
         // 1. VPN
         let vpn = if vpn_status.connected {
@@ -1264,13 +1291,22 @@ impl Coordinator {
                     }
                 ),
             }
-        } else if settings.dns_ip_protection_enabled && smhnr_disabled {
+        } else if settings.dns_ip_protection_enabled && (smhnr_disabled || doh_active) {
             LeakVectorStatus {
                 status: ProtectionLevel::Protected,
                 title: "DNS Routing".into(),
-                summary: "Forced via VPN".into(),
+                summary: if doh_active {
+                    "Encrypted DoH (Zero ECS)".into()
+                } else {
+                    "Forced via VPN".into()
+                },
                 details: format!(
-                    "Smart Multi-Homed disabled & physical port 53 blocked. VPN DNS: {}.",
+                    "{}VPN DNS: {}.",
+                    if doh_active {
+                        "Browser DoH locked to ECS-free Cloudflare/Quad9 (no real subnet leak) & Smart Multi-Homed disabled. "
+                    } else {
+                        "Smart Multi-Homed disabled & browser physical port 53 blocked. "
+                    },
                     if vpn_status.vpn_dns_servers.is_empty() {
                         "Tunnel default".into()
                     } else {

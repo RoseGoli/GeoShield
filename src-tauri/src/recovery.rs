@@ -110,7 +110,7 @@ impl RecoveryScriptService {
         let mut lines = vec![
             "#!/bin/sh".to_string(),
             "nft delete table inet geoshield 2>/dev/null || true".to_string(),
-            "rm -f /etc/opt/chrome/policies/managed/geoshield-webrtc.json /etc/chromium/policies/managed/geoshield-webrtc.json /etc/opt/edge/policies/managed/geoshield-webrtc.json /etc/brave/policies/managed/geoshield-webrtc.json /etc/vivaldi/policies/managed/geoshield-webrtc.json 2>/dev/null || true".to_string(),
+            "rm -f /etc/opt/chrome/policies/managed/geoshield-webrtc.json /etc/chromium/policies/managed/geoshield-webrtc.json /etc/opt/edge/policies/managed/geoshield-webrtc.json /etc/brave/policies/managed/geoshield-webrtc.json /etc/vivaldi/policies/managed/geoshield-webrtc.json /etc/opt/chrome/policies/managed/geoshield-dns.json /etc/chromium/policies/managed/geoshield-dns.json /etc/opt/edge/policies/managed/geoshield-dns.json /etc/brave/policies/managed/geoshield-dns.json /etc/vivaldi/policies/managed/geoshield-dns.json 2>/dev/null || true".to_string(),
         ];
         if let Some(ref tz) = snapshot.original_windows_timezone {
             if !tz.is_empty()

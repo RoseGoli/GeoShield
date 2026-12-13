@@ -9,6 +9,16 @@ const CHROMIUM_POLICY_FILES: &[&str] = &[
     "/etc/brave/policies/managed/geoshield-webrtc.json",
     "/etc/vivaldi/policies/managed/geoshield-webrtc.json",
 ];
+const CHROMIUM_DOH_POLICY_FILES: &[&str] = &[
+    "/etc/opt/chrome/policies/managed/geoshield-dns.json",
+    "/etc/chromium/policies/managed/geoshield-dns.json",
+    "/etc/opt/edge/policies/managed/geoshield-dns.json",
+    "/etc/brave/policies/managed/geoshield-dns.json",
+    "/etc/vivaldi/policies/managed/geoshield-dns.json",
+];
+const ECS_FREE_DOH_TEMPLATES: &str =
+    "https://cloudflare-dns.com/dns-query https://dns.quad9.net/dns-query";
+const FIREFOX_DOH_URI: &str = "https://mozilla.cloudflare-dns.com/dns-query";
 const FIREFOX_POLICY_FILE: &str = "/etc/firefox/policies/policies.json";
 const GEOSHIELD_FIREFOX_MARKER: &str = "GeoShield_Managed_Policy";
 
@@ -238,7 +248,7 @@ pub fn is_webrtc_policy_active() -> bool {
 }
 
 pub fn remove_browser_policy_files_sync() {
-    for path in CHROMIUM_POLICY_FILES {
+    for path in CHROMIUM_POLICY_FILES.iter().chain(CHROMIUM_DOH_POLICY_FILES.iter()) {
         let _ = std::fs::remove_file(path);
     }
     if let Ok(content) = std::fs::read_to_string(FIREFOX_POLICY_FILE) {
@@ -246,6 +256,16 @@ pub fn remove_browser_policy_files_sync() {
             let _ = std::fs::remove_file(FIREFOX_POLICY_FILE);
         }
     }
+}
+
+pub fn restore_browser_doh_policies(_snapshot: &SystemStateSnapshot) {
+    for path in CHROMIUM_DOH_POLICY_FILES {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub fn is_ecs_free_doh_policy_active() -> bool {
+    CHROMIUM_DOH_POLICY_FILES.iter().any(|p| Path::new(p).exists())
 }
 
 pub async fn enable_webrtc_protection(
@@ -295,7 +315,10 @@ pub async fn enable_webrtc_protection(
                 "Preferences": {
                     "media.peerconnection.ice.default_address_only": { "Value": true, "Status": "locked" },
                     "media.peerconnection.ice.no_host": { "Value": true, "Status": "locked" },
-                    "media.peerconnection.ice.proxy_only_if_behind_proxy": { "Value": strict_mode, "Status": "locked" }
+                    "media.peerconnection.ice.proxy_only_if_behind_proxy": { "Value": strict_mode, "Status": "locked" },
+                    "network.trr.mode": { "Value": 3, "Status": "locked" },
+                    "network.trr.uri": { "Value": FIREFOX_DOH_URI, "Status": "locked" },
+                    "network.trr.bootstrapAddr": { "Value": "1.1.1.1", "Status": "locked" }
                 }
             }
         });
@@ -377,6 +400,30 @@ pub async fn enable_dns_ip_protection(
         return ActionResult::needs_admin("Run with root privileges (pkexec) for DNS & IPv6 protection.");
     }
 
+    // Enforce ECS-free encrypted DoH (Cloudflare + Quad9) in Linux Chromium browsers while VPN is active
+    if vpn_status.connected {
+        let doh_json = serde_json::json!({
+            "DnsOverHttpsMode": "secure",
+            "DnsOverHttpsTemplates": ECS_FREE_DOH_TEMPLATES
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&doh_json) {
+            for path_str in CHROMIUM_DOH_POLICY_FILES {
+                let p = Path::new(path_str);
+                if let Some(parent) = p.parent() {
+                    let always_create = path_str.contains("/chrome/")
+                        || path_str.contains("/chromium/")
+                        || path_str.contains("/brave/");
+                    if always_create || parent.exists() {
+                        let _ = std::fs::create_dir_all(parent);
+                        let _ = std::fs::write(p, &text);
+                    }
+                }
+            }
+        }
+    } else {
+        restore_browser_doh_policies(snapshot);
+    }
+
     snapshot
         .created_firewall_rules
         .retain(|r| !r.starts_with("GeoShield_DNS_") && r != "GeoShield_IPv6_Block_Outbound");
@@ -425,6 +472,7 @@ pub async fn disable_and_restore_dns_ip(snapshot: &mut SystemStateSnapshot, is_a
     if !is_admin {
         return;
     }
+    restore_browser_doh_policies(snapshot);
     remove_firewall_rules_matching(snapshot, |r| {
         r.starts_with("GeoShield_DNS_") || r == "GeoShield_IPv6_Block_Outbound"
     })
