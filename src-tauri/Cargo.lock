@@ -1059,11 +1059,12 @@ dependencies = [
 
 [[package]]
 name = "geoshield"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
  "futures-util",
+ "libc",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",

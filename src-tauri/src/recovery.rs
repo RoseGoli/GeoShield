@@ -1,11 +1,15 @@
 use crate::models::SystemStateSnapshot;
+#[cfg(windows)]
 use crate::win_utils::{
     delete_registry_value, escape_ps_single_quoted, run_exe_sync, set_registry_sz,
 };
 use std::path::PathBuf;
 
+#[cfg(windows)]
 const RUNONCE_HKLM: &str = "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+#[cfg(windows)]
 const RUNONCE_HKCU: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+#[cfg(windows)]
 const RUNONCE_VALUE_NAME: &str = "GeoShieldSafetyRestore";
 
 pub struct RecoveryScriptService {
@@ -16,7 +20,10 @@ pub struct RecoveryScriptService {
 
 impl RecoveryScriptService {
     pub fn new(base_dir: PathBuf) -> Self {
+        #[cfg(windows)]
         let script_path = base_dir.join("restore-defaults.ps1");
+        #[cfg(not(windows))]
+        let script_path = base_dir.join("restore-defaults.sh");
         let snapshot_path = base_dir.join("original_snapshot.json");
         Self {
             base_dir,
@@ -25,6 +32,7 @@ impl RecoveryScriptService {
         }
     }
 
+    #[cfg(windows)]
     pub fn write_and_arm(&self, snapshot: &SystemStateSnapshot, is_admin: bool) {
         let _ = std::fs::create_dir_all(&self.base_dir);
         let mut lines: Vec<String> = vec![
@@ -96,6 +104,31 @@ impl RecoveryScriptService {
         }
     }
 
+    #[cfg(not(windows))]
+    pub fn write_and_arm(&self, snapshot: &SystemStateSnapshot, _is_admin: bool) {
+        let _ = std::fs::create_dir_all(&self.base_dir);
+        let mut lines = vec![
+            "#!/bin/sh".to_string(),
+            "nft delete table inet geoshield 2>/dev/null || true".to_string(),
+            "rm -f /etc/opt/chrome/policies/managed/geoshield-webrtc.json /etc/chromium/policies/managed/geoshield-webrtc.json /etc/opt/edge/policies/managed/geoshield-webrtc.json /etc/brave/policies/managed/geoshield-webrtc.json /etc/vivaldi/policies/managed/geoshield-webrtc.json 2>/dev/null || true".to_string(),
+        ];
+        if let Some(ref tz) = snapshot.original_windows_timezone {
+            if !tz.is_empty()
+                && !tz.contains("..")
+                && tz.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
+            {
+                lines.push(format!("timedatectl set-timezone '{}' 2>/dev/null || true", tz));
+            }
+        }
+        lines.push(format!(
+            "rm -f '{}' '{}'",
+            self.snapshot_path.to_string_lossy(),
+            self.script_path.to_string_lossy()
+        ));
+        let _ = std::fs::write(&self.script_path, lines.join("\n"));
+    }
+
+    #[cfg(windows)]
     pub fn disarm(&self, is_admin: bool) {
         delete_registry_value(RUNONCE_HKCU, RUNONCE_VALUE_NAME);
         if is_admin {
@@ -104,9 +137,13 @@ impl RecoveryScriptService {
         let _ = std::fs::remove_file(&self.script_path);
     }
 
+    #[cfg(not(windows))]
+    pub fn disarm(&self, _is_admin: bool) {
+        let _ = std::fs::remove_file(&self.script_path);
+    }
+
     /// Synchronous ultra-fast restore on Windows shutdown/logoff/quit.
-    /// Restores registry entries & timezone directly in native Rust (< 15ms)
-    /// and removes GeoShield firewall rules via netsh synchronously.
+    #[cfg(windows)]
     pub fn restore_sync_now(&self, snapshot: Option<&SystemStateSnapshot>, is_admin: bool) {
         if let Some(snap) = snapshot {
             // 1. Native registry restores (< 1 ms!)
@@ -158,5 +195,21 @@ impl RecoveryScriptService {
             );
             self.disarm(is_admin);
         }
+    }
+
+    /// Synchronous ultra-fast restore on Linux SIGTERM/SIGINT/quit.
+    #[cfg(not(windows))]
+    pub fn restore_sync_now(&self, snapshot: Option<&SystemStateSnapshot>, is_admin: bool) {
+        if is_admin {
+            crate::protections::delete_nft_table_sync();
+            crate::protections::remove_browser_policy_files_sync();
+            if let Some(snap) = snapshot {
+                if let Some(ref tz) = snap.original_windows_timezone {
+                    crate::timezone::restore_system_timezone_sync(tz);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&self.snapshot_path);
+        self.disarm(is_admin);
     }
 }

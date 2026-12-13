@@ -4,6 +4,10 @@ mod geo_data;
 mod geoip;
 mod models;
 mod presets;
+#[cfg(windows)]
+mod protections;
+#[cfg(not(windows))]
+#[path = "protections_linux.rs"]
 mod protections;
 mod recovery;
 mod stun;
@@ -45,6 +49,24 @@ fn register_windows_shutdown_handler() {
             Some(console_ctrl_handler),
             1,
         );
+    }
+}
+
+#[cfg(unix)]
+extern "C" fn unix_signal_handler(_sig: libc::c_int) {
+    if let Some(coord) = GLOBAL_COORDINATOR.get() {
+        coord.restore_sync_for_shutdown();
+    }
+    unsafe {
+        libc::_exit(0);
+    }
+}
+
+#[cfg(unix)]
+fn register_unix_shutdown_handler() {
+    unsafe {
+        libc::signal(libc::SIGTERM, unix_signal_handler as usize);
+        libc::signal(libc::SIGINT, unix_signal_handler as usize);
     }
 }
 
@@ -332,6 +354,8 @@ pub fn run() {
 
     #[cfg(windows)]
     register_windows_shutdown_handler();
+    #[cfg(unix)]
+    register_unix_shutdown_handler();
 
     let coord_setup = Arc::clone(&coord);
     let coord_exit = Arc::clone(&coord);

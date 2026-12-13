@@ -646,9 +646,13 @@ impl Coordinator {
         let tz_fut = async {
             if settings.timezone_spoofing_enabled {
                 if let Some(ref t) = target {
+                    #[cfg(windows)]
+                    let target_os_tz = &t.windows_timezone;
+                    #[cfg(not(windows))]
+                    let target_os_tz = &t.iana_timezone;
                     return Some(
                         protections::apply_timezone(
-                            &t.windows_timezone,
+                            target_os_tz,
                             utc_offset_hint.as_deref(),
                             is_admin,
                             &mut tz_snap,
@@ -1169,9 +1173,14 @@ impl Coordinator {
         };
 
         // 5. Timezone
+        #[cfg(windows)]
         let target_tz = active_target
             .map(|t| t.windows_timezone.clone())
             .or_else(|| geo_ip.and_then(|g| g.windows_timezone.clone()));
+        #[cfg(not(windows))]
+        let target_tz = active_target
+            .map(|t| t.iana_timezone.clone())
+            .or_else(|| geo_ip.map(|g| g.iana_timezone.clone()));
         let timezone = match &target_tz {
             None => LeakVectorStatus {
                 status: ProtectionLevel::Unknown,
@@ -1478,7 +1487,7 @@ impl Coordinator {
         // Restore OS defaults cleanly before atomic in-place binary swap & relaunch
         let _ = self.restore_all_original_settings().await;
 
-        if let Err(e) = updater::apply_inplace_swap_and_relaunch(&staged_path) {
+        if let Err(e) = updater::apply_inplace_swap_and_relaunch(&staged_path, &pending.version) {
             let _ = crate::win_utils::acquire_single_instance_mutex();
             {
                 let mut st = self.state.lock().await;

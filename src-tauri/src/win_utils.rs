@@ -1,10 +1,15 @@
 use crate::models::RegistryBackupEntry;
 use std::path::Path;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicIsize, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 #[cfg(windows)]
 static SINGLE_INSTANCE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+#[cfg(unix)]
+static SINGLE_INSTANCE_LOCK_FD: AtomicI32 = AtomicI32::new(-1);
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -60,7 +65,12 @@ pub fn is_administrator() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn is_administrator() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[cfg(all(not(windows), not(unix)))]
 pub fn is_administrator() -> bool {
     false
 }
@@ -244,12 +254,47 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+/// Launches the current executable elevated via Polkit (`pkexec`), preserving
+/// X11 / Wayland display environment variables so the GUI window opens cleanly.
+#[cfg(target_os = "linux")]
 pub fn relaunch_as_admin() -> Result<(), String> {
-    Err("Admin elevation is only supported on Windows.".to_string())
+    let exe = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .ok_or_else(|| "Unable to determine executable path.".to_string())?;
+
+    let mut args: Vec<String> = vec!["env".to_string()];
+    for var in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_CURRENT_DESKTOP",
+    ] {
+        if let Ok(val) = std::env::var(var) {
+            if !val.is_empty() {
+                args.push(format!("{}={}", var, val));
+            }
+        }
+    }
+    args.push(exe.to_string_lossy().to_string());
+
+    std::process::Command::new("pkexec")
+        .args(&args)
+        .spawn()
+        .map_err(|e| format!("Failed to elevate with pkexec: {}. Run with sudo or install polkit.", e))?;
+    Ok(())
 }
 
-/// Opens a folder in Windows Explorer.
+#[cfg(all(not(windows), not(target_os = "linux")))]
+pub fn relaunch_as_admin() -> Result<(), String> {
+    Err("Admin elevation is not supported on this OS.".to_string())
+}
+
+/// Opens a folder in the OS file manager (Windows Explorer / Linux xdg-open).
 pub fn open_folder(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -258,7 +303,14 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
         cmd.spawn().map_err(|e| e.to_string())?;
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(path);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     {
         let _ = path;
         Err("Not supported on this OS".to_string())
@@ -308,12 +360,49 @@ pub fn release_single_instance_mutex() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn acquire_single_instance_mutex() -> bool {
+    use std::ffi::CString;
+    let lock_path = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|d| format!("{}/geoshield.lock", d))
+        .unwrap_or_else(|| "/tmp/geoshield-single-instance.lock".to_string());
+
+    let Ok(cpath) = CString::new(lock_path) else {
+        return true;
+    };
+    unsafe {
+        let fd = libc::open(cpath.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600);
+        if fd < 0 {
+            return true;
+        }
+        if libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) != 0 {
+            libc::close(fd);
+            return false;
+        }
+        SINGLE_INSTANCE_LOCK_FD.store(fd, Ordering::SeqCst);
+        true
+    }
+}
+
+#[cfg(unix)]
+pub fn release_single_instance_mutex() {
+    let fd = SINGLE_INSTANCE_LOCK_FD.swap(-1, Ordering::SeqCst);
+    if fd >= 0 {
+        unsafe {
+            let _ = libc::flock(fd, libc::LOCK_UN);
+            libc::close(fd);
+        }
+    }
+}
+
+#[cfg(all(not(windows), not(unix)))]
 pub fn acquire_single_instance_mutex() -> bool {
     true
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(unix)))]
 pub fn release_single_instance_mutex() {}
 
 /// Broadcasts `WM_SETTINGCHANGE` ("intl") so Windows shell, system apps, and browsers

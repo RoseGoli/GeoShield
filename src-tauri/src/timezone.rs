@@ -18,7 +18,9 @@
 //!    synthesized `TIME_ZONE_INFORMATION` for the exact UTC offset (`Bias = -offset_minutes`) —
 //!    zero dependency on `HKLM\...\Time Zones`!
 
-use crate::win_utils::{escape_ps_single_quoted, run_exe};
+#[cfg(windows)]
+use crate::win_utils::escape_ps_single_quoted;
+use crate::win_utils::run_exe;
 
 #[cfg(windows)]
 use windows_sys::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, TIME_ZONE_INFORMATION};
@@ -34,6 +36,7 @@ struct InstalledTz {
     raw: Option<DYNAMIC_TIME_ZONE_INFORMATION>,
 }
 
+#[cfg(windows)]
 fn tzutil_exe_path() -> String {
     if let Ok(root) = std::env::var("SystemRoot") {
         let p = std::path::PathBuf::from(root)
@@ -84,9 +87,25 @@ pub fn get_current_windows_timezone_fast() -> Option<String> {
     }
 }
 
+/// Reads the active IANA timezone on Linux from `/etc/timezone` or `/etc/localtime` symlink.
 #[cfg(not(windows))]
 pub fn get_current_windows_timezone_fast() -> Option<String> {
-    Some("UTC".to_string())
+    if let Ok(link) = std::fs::read_link("/etc/localtime") {
+        let s = link.to_string_lossy();
+        if let Some((_, after)) = s.split_once("zoneinfo/") {
+            let trimmed = after.trim().trim_start_matches("posix/").trim_start_matches("right/");
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    if let Ok(content) = std::fs::read_to_string("/etc/timezone") {
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
 }
 
 /// Returns the active Windows standard UTC offset in minutes (e.g. +60 for UTC+01:00, -300 for UTC-05:00).
@@ -106,10 +125,11 @@ pub fn get_current_utc_offset_minutes() -> Option<i32> {
 
 #[cfg(not(windows))]
 pub fn get_current_utc_offset_minutes() -> Option<i32> {
-    Some(0)
+    None
 }
 
-/// Gets the current Windows timezone ID (native Win32 first, `tzutil /g` fallback).
+/// Gets the current system timezone ID (Windows TZ ID on Windows, IANA TZ ID on Linux).
+#[cfg(windows)]
 pub async fn get_current_windows_timezone() -> String {
     if let Some(tz) = get_current_windows_timezone_fast() {
         return tz;
@@ -121,6 +141,15 @@ pub async fn get_current_windows_timezone() -> String {
     } else {
         "Unknown".to_string()
     }
+}
+
+#[cfg(not(windows))]
+pub async fn get_current_windows_timezone() -> String {
+    let res = run_exe("timedatectl", &["show", "-p", "Timezone", "--value"], 2500).await;
+    if res.ok && !res.stdout.is_empty() {
+        return res.stdout;
+    }
+    get_current_windows_timezone_fast().unwrap_or_else(|| "UTC".to_string())
 }
 
 /// Parses UTC offset strings like "+01:00", "-05:00", "+0330", "+05:30", "UTC+2", "(UTC+01:00) Berlin" into minutes.
@@ -210,13 +239,6 @@ fn enumerate_via_win32() -> Vec<InstalledTz> {
     list
 }
 
-#[cfg(not(windows))]
-fn enumerate_via_win32() -> Vec<InstalledTz> {
-    Vec::new()
-}
-
-/// Source 2: Direct `winreg` enumeration of `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones`.
-/// Reads exact `TZI` binary struct (`Bias` at bytes 0..4) even if `EnumDynamicTimeZoneInformation` fails.
 #[cfg(windows)]
 fn enumerate_via_registry() -> Vec<InstalledTz> {
     use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
@@ -259,13 +281,9 @@ fn enumerate_via_registry() -> Vec<InstalledTz> {
     list
 }
 
-#[cfg(not(windows))]
-fn enumerate_via_registry() -> Vec<InstalledTz> {
-    Vec::new()
-}
-
 /// Source 3: Parse live `tzutil.exe /l` output — gives the EXACT list of timezone IDs
 /// that `tzutil.exe` itself considers valid on THIS PC, with `(UTC±HH:MM)` offsets.
+#[cfg(any(windows, test))]
 fn parse_tzutil_list_output(stdout: &str) -> Vec<InstalledTz> {
     let mut list = Vec::new();
     let mut pending_offset: Option<i32> = None;
@@ -292,6 +310,7 @@ fn parse_tzutil_list_output(stdout: &str) -> Vec<InstalledTz> {
     list
 }
 
+#[cfg(windows)]
 async fn enumerate_all_installed_timezones() -> Vec<InstalledTz> {
     let tzutil = tzutil_exe_path();
     let tzutil_out = run_exe(&tzutil, &["/l"], 3500).await;
@@ -338,6 +357,7 @@ async fn enumerate_all_installed_timezones() -> Vec<InstalledTz> {
     merged
 }
 
+#[cfg(windows)]
 fn enumerate_installed_sync() -> Vec<InstalledTz> {
     let mut merged = enumerate_via_win32();
     for entry in enumerate_via_registry() {
@@ -349,6 +369,19 @@ fn enumerate_installed_sync() -> Vec<InstalledTz> {
         }
     }
     merged
+}
+
+#[cfg(not(windows))]
+fn enumerate_installed_sync() -> Vec<InstalledTz> {
+    crate::geo_data::WINDOWS_TZ_STD_OFFSETS
+        .iter()
+        .map(|&(name, off)| InstalledTz {
+            key_name: name.to_string(),
+            std_offset_minutes: off,
+            observes_dst: !name.starts_with("UTC"),
+            from_tzutil_list: true,
+        })
+        .collect()
 }
 
 /// Enables `SeTimeZonePrivilege` on the current process token.
@@ -420,9 +453,6 @@ fn broadcast_tz_change() {
         SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, intl.as_ptr() as isize);
     }
 }
-
-#[cfg(not(windows))]
-fn broadcast_tz_change() {}
 
 #[cfg(windows)]
 fn set_timezone_native_dynamic(dtzi: &DYNAMIC_TIME_ZONE_INFORMATION) -> bool {
@@ -951,6 +981,17 @@ pub fn are_equivalent_timezones(current_sys_tz: &str, target_tz: &str) -> bool {
     if current_sys_tz.eq_ignore_ascii_case(target_tz) {
         return true;
     }
+    #[cfg(not(windows))]
+    {
+        if let (Some(w1), Some(w2)) = (
+            crate::presets::iana_to_windows_timezone(current_sys_tz),
+            crate::presets::iana_to_windows_timezone(target_tz),
+        ) {
+            if w1.eq_ignore_ascii_case(w2) {
+                return true;
+            }
+        }
+    }
     let (sibs_a, off_a) = regional_siblings_and_offset(current_sys_tz);
     if sibs_a.iter().any(|s| s.eq_ignore_ascii_case(target_tz)) {
         return true;
@@ -972,8 +1013,9 @@ pub fn are_equivalent_timezones(current_sys_tz: &str, target_tz: &str) -> bool {
     false
 }
 
-/// Sets Windows system timezone reliably across EVERY Windows 10/11 PC, build, and locale.
-/// Returns `Ok(applied_windows_tz_id)` on success or `Err(reason)` on failure.
+/// Sets system timezone reliably across EVERY Windows 10/11 PC (tzutil/PowerShell/Win32)
+/// and Linux (timedatectl / /etc/localtime atomic symlink).
+#[cfg(windows)]
 pub async fn set_system_timezone_reliable(
     preferred_win_tz: &str,
     utc_offset_hint: Option<&str>,
@@ -1064,33 +1106,96 @@ pub async fn set_system_timezone_reliable(
     ))
 }
 
+#[cfg(not(windows))]
+fn is_safe_iana_tz(tz: &str) -> bool {
+    !tz.is_empty()
+        && !tz.contains("..")
+        && !tz.starts_with('/')
+        && tz
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
+}
+
+#[cfg(not(windows))]
+fn set_linux_localtime_symlink(iana_tz: &str) -> Result<(), String> {
+    let zone_file = std::path::PathBuf::from("/usr/share/zoneinfo").join(iana_tz);
+    if !zone_file.exists() {
+        return Err(format!("Timezone file {:?} not found.", zone_file));
+    }
+    let tmp_link = std::path::Path::new("/etc/.localtime.geoshield.tmp");
+    let _ = std::fs::remove_file(tmp_link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&zone_file, tmp_link).map_err(|e| e.to_string())?;
+    std::fs::rename(tmp_link, "/etc/localtime").map_err(|e| e.to_string())?;
+    let _ = std::fs::write("/etc/timezone", format!("{}\n", iana_tz));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub async fn set_system_timezone_reliable(
+    preferred_iana_tz: &str,
+    _utc_offset_hint: Option<&str>,
+) -> Result<String, String> {
+    let iana = preferred_iana_tz.trim();
+    if !is_safe_iana_tz(iana) {
+        return Err(format!("Invalid IANA timezone \"{}\".", iana));
+    }
+
+    let res = run_exe("timedatectl", &["set-timezone", iana], 4000).await;
+    if res.ok {
+        return Ok(iana.to_string());
+    }
+
+    if set_linux_localtime_symlink(iana).is_ok() {
+        return Ok(iana.to_string());
+    }
+
+    let detail = if !res.stderr.is_empty() {
+        res.stderr
+    } else {
+        "Root privileges (pkexec/sudo) required to change Linux system timezone.".to_string()
+    };
+    Err(format!("Failed to set Linux timezone \"{}\": {}", iana, detail))
+}
+
 /// Synchronous timezone restore for shutdown/exit.
+#[cfg(windows)]
 pub fn restore_system_timezone_sync(original_tz: &str) {
     let tzutil = tzutil_exe_path();
     if crate::win_utils::run_exe_sync(&tzutil, &["/s", original_tz]) {
         broadcast_tz_change();
         return;
     }
-    #[cfg(windows)]
+    let installed = enumerate_installed_sync();
+    if let Some(found) = installed
+        .iter()
+        .find(|t| t.key_name.eq_ignore_ascii_case(original_tz))
     {
-        let installed = enumerate_installed_sync();
-        if let Some(found) = installed
-            .iter()
-            .find(|t| t.key_name.eq_ignore_ascii_case(original_tz))
-        {
-            if let Some(ref raw) = found.raw {
-                if set_timezone_native_dynamic(raw) {
-                    return;
-                }
+        if let Some(ref raw) = found.raw {
+            if set_timezone_native_dynamic(raw) {
+                return;
             }
-            let _ = set_timezone_native_offset_fallback(&found.key_name, found.std_offset_minutes);
-            return;
         }
-        let (_, known_off) = regional_siblings_and_offset(original_tz);
-        if let Some(off_min) = known_off.or_else(|| crate::presets::windows_tz_std_offset(original_tz)) {
-            let _ = set_timezone_native_offset_fallback(original_tz, off_min);
-        }
+        let _ = set_timezone_native_offset_fallback(&found.key_name, found.std_offset_minutes);
+        return;
     }
+    let (_, known_off) = regional_siblings_and_offset(original_tz);
+    if let Some(off_min) = known_off.or_else(|| crate::presets::windows_tz_std_offset(original_tz))
+    {
+        let _ = set_timezone_native_offset_fallback(original_tz, off_min);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restore_system_timezone_sync(original_tz: &str) {
+    let iana = original_tz.trim();
+    if !is_safe_iana_tz(iana) {
+        return;
+    }
+    if crate::win_utils::run_exe_sync("timedatectl", &["set-timezone", iana]) {
+        return;
+    }
+    let _ = set_linux_localtime_symlink(iana);
 }
 
 #[cfg(test)]

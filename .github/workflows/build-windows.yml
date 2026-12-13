@@ -1,4 +1,4 @@
-name: Build Windows Release
+name: Build Windows & Linux Release
 
 on:
   push:
@@ -38,10 +38,14 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Rust unit tests (Windows)
+        working-directory: src-tauri
+        run: cargo test --lib
+
       - name: Build GeoShield Tauri v2 Windows binaries
         run: npm run build
 
-      - name: Prepare release executables
+      - name: Prepare Windows release executables
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
@@ -63,12 +67,111 @@ jobs:
             release/GeoShield-Setup-*.exe
           if-no-files-found: error
 
-      - name: Attach executables to GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri v2 system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            patchelf \
+            fuse \
+            libfuse2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install UI dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck & UI build
+        run: npm run typecheck && npm run build:ui
+
+      - name: Rust unit tests & Clippy (Linux)
+        working-directory: src-tauri
+        run: |
+          cargo test --lib
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Build GeoShield Tauri v2 Linux bundles (.deb & .AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: npx tauri build --bundles deb,appimage
+
+      - name: Prepare Linux release packages
+        run: |
+          mkdir -p release
+          VER=$(node -p "require('./package.json').version")
+          DEB=$(find src-tauri/target/release/bundle/deb -name "*.deb" | head -n 1)
+          APPIMG=$(find src-tauri/target/release/bundle/appimage -name "*.AppImage" | head -n 1)
+          if [ -n "$DEB" ]; then
+            cp "$DEB" "release/GeoShield-Linux-${VER}-amd64.deb"
+          fi
+          if [ -n "$APPIMG" ]; then
+            cp "$APPIMG" "release/GeoShield-Linux-x86_64.AppImage"
+            chmod +x "release/GeoShield-Linux-x86_64.AppImage"
+          fi
+          ls -lh release/
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeoShield-Linux-x64
+          path: |
+            release/GeoShield-Linux-*.deb
+            release/GeoShield-Linux-x86_64.AppImage
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: GeoShield-Windows-x64
+          path: release-assets
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: GeoShield-Linux-x64
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets/
+
+      - name: Publish unified GitHub Release (Windows + Linux)
         uses: softprops/action-gh-release@v2
         with:
           name: GeoShield ${{ github.ref_name }}
           files: |
-            release/GeoShield-Portable.exe
-            release/GeoShield-Setup-*.exe
+            release-assets/GeoShield-Portable.exe
+            release-assets/GeoShield-Setup-*.exe
+            release-assets/GeoShield-Linux-x86_64.AppImage
+            release-assets/GeoShield-Linux-*.deb
           generate_release_notes: true

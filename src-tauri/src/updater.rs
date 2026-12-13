@@ -141,8 +141,10 @@ pub async fn check_for_updates() -> (UpdateState, Option<PendingRelease>, Action
         return (state, None, ActionResult::ok("GeoShield is up to date."));
     }
 
-    // Prefer single standalone GeoShield-Portable.exe (~6 MB) for instant in-place swap!
-    // Never uninstalls/reinstalls the app.
+    // Select platform-appropriate standalone binary for instant atomic in-place swap:
+    // - Windows: GeoShield-Portable.exe (identical binary to NSIS Setup, zero uninstall/reinstall)
+    // - Linux:   GeoShield-Linux-x86_64.AppImage
+    #[cfg(windows)]
     let preferred_asset = release
         .assets
         .iter()
@@ -160,8 +162,23 @@ pub async fn check_for_updates() -> (UpdateState, Option<PendingRelease>, Action
             })
         });
 
+    #[cfg(not(windows))]
+    let preferred_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("GeoShield-Linux-x86_64.AppImage"))
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.to_lowercase().ends_with(".appimage"))
+        });
+
     let Some(asset) = preferred_asset else {
+        #[cfg(windows)]
         let msg = format!("v{} found, but no standalone .exe asset available.", latest);
+        #[cfg(not(windows))]
+        let msg = format!("v{} found, but no Linux .AppImage asset available.", latest);
         let state = UpdateState {
             status: "error".into(),
             current_version: current,
@@ -224,7 +241,10 @@ where
     tokio::fs::create_dir_all(&tmp_dir)
         .await
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
     let dest_path = tmp_dir.join(format!("GeoShield-{}.exe", pending.version));
+    #[cfg(not(windows))]
+    let dest_path = tmp_dir.join(format!("GeoShield-{}.AppImage", pending.version));
 
     let mut file = tokio::fs::File::create(&dest_path)
         .await
@@ -248,29 +268,49 @@ where
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
 
-    // Validate Windows PE executable header ('MZ') & sanity size (> 500 KB)
+    // Validate downloaded executable header & sanity size (> 500 KB)
     let bytes = tokio::fs::read(&dest_path)
         .await
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
     if bytes.len() < 500_000 || bytes.get(0..2) != Some(b"MZ") {
         let _ = tokio::fs::remove_file(&dest_path).await;
         return Err("Downloaded file is not a valid Windows executable.".to_string());
+    }
+    #[cfg(not(windows))]
+    if bytes.len() < 500_000 || bytes.get(0..4) != Some(b"\x7fELF") {
+        let _ = tokio::fs::remove_file(&dest_path).await;
+        return Err("Downloaded file is not a valid Linux AppImage binary.".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest_path, std::fs::Permissions::from_mode(0o755));
     }
 
     Ok(dest_path)
 }
 
-/// Atomically swaps the running Windows executable IN-PLACE with ZERO PowerShell/batch scripts!
-///
-/// Windows NTFS permits renaming a running `.exe` within the same directory while it is executing.
-/// 1. Delete any stale `geoshield.exe.old`.
-/// 2. Rename running `geoshield.exe` -> `geoshield.exe.old`.
-/// 3. Copy verified downloaded binary -> `geoshield.exe` (works across drives; rolls back on error).
-/// 4. Release single-instance Mutex and launch the new `geoshield.exe` via `ShellExecuteW("open")`
-///    (which properly handles UAC elevation when launching `requireAdministrator` binaries).
-/// 5. On next startup, GeoShield cleans up `geoshield.exe.old` automatically.
 #[cfg(windows)]
-pub fn apply_inplace_swap_and_relaunch(staged_exe: &PathBuf) -> Result<(), String> {
+fn sync_installed_display_version(new_version: &str) {
+    for key in [
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GeoShield",
+        "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GeoShield",
+    ] {
+        let existing = crate::win_utils::query_registry_value(key, "DisplayVersion");
+        if existing.existed {
+            crate::win_utils::set_registry_sz(key, "DisplayVersion", new_version);
+        }
+    }
+}
+
+/// Atomically swaps the running Windows executable IN-PLACE with ZERO PowerShell/batch scripts!
+/// Also updates Windows Uninstall `DisplayVersion` when GeoShield was installed via Setup.
+#[cfg(windows)]
+pub fn apply_inplace_swap_and_relaunch(
+    staged_exe: &PathBuf,
+    new_version: &str,
+) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -296,6 +336,9 @@ pub fn apply_inplace_swap_and_relaunch(staged_exe: &PathBuf) -> Result<(), Strin
         let _ = std::fs::rename(&old_exe, &current_exe);
         return Err(format!("Could not install updated executable: {}", copy_err));
     }
+
+    // Keep Windows "Installed Apps" version in sync if installed via NSIS Setup
+    sync_installed_display_version(new_version);
 
     // Remove temporary downloaded file
     let _ = std::fs::remove_file(staged_exe);
@@ -334,16 +377,59 @@ pub fn apply_inplace_swap_and_relaunch(staged_exe: &PathBuf) -> Result<(), Strin
     Ok(())
 }
 
+/// Atomically swaps the running Linux AppImage in-place and relaunches it.
 #[cfg(not(windows))]
-pub fn apply_inplace_swap_and_relaunch(_staged_exe: &PathBuf) -> Result<(), String> {
-    Err("In-place updates are only supported on Windows.".to_string())
+pub fn apply_inplace_swap_and_relaunch(
+    staged_exe: &PathBuf,
+    new_version: &str,
+) -> Result<(), String> {
+    let appimage_env = std::env::var("APPIMAGE").ok().filter(|s| !s.is_empty());
+    let Some(appimage_str) = appimage_env else {
+        return Err(format!(
+            "Downloaded v{} AppImage to {}. Package-installed (.deb) builds should be updated using the .deb release asset.",
+            new_version,
+            staged_exe.to_string_lossy()
+        ));
+    };
+
+    let target = PathBuf::from(&appimage_str);
+    let old_path = PathBuf::from(format!("{}.old", appimage_str));
+    let _ = std::fs::remove_file(&old_path);
+
+    std::fs::rename(&target, &old_path)
+        .map_err(|e| format!("Could not move current AppImage for update: {}", e))?;
+    if let Err(copy_err) = std::fs::copy(staged_exe, &target) {
+        let _ = std::fs::rename(&old_path, &target);
+        return Err(format!("Could not install updated AppImage: {}", copy_err));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+    }
+    let _ = std::fs::remove_file(staged_exe);
+
+    crate::win_utils::release_single_instance_mutex();
+    std::process::Command::new(&target)
+        .spawn()
+        .map_err(|e| format!("Updated AppImage installed, but relaunch failed: {}", e))?;
+    Ok(())
 }
 
-/// Cleans up any leftover `geoshield.exe.old` created by a previous in-place self-update.
+/// Cleans up any leftover `.old` binary created by a previous in-place self-update.
 /// Retries briefly in the background in case the previous process is still finishing exit.
 pub fn cleanup_old_binary() {
-    if let Ok(current_exe) = std::env::current_exe() {
-        let old_exe = current_exe.with_extension("exe.old");
+    #[cfg(windows)]
+    let old_path = std::env::current_exe()
+        .ok()
+        .map(|p| p.with_extension("exe.old"));
+    #[cfg(not(windows))]
+    let old_path = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|s| PathBuf::from(format!("{}.old", s)));
+
+    if let Some(old_exe) = old_path {
         if old_exe.exists() {
             std::thread::spawn(move || {
                 for _ in 0..10 {

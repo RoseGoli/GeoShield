@@ -1,14 +1,15 @@
 {
   "name": "geoshield",
-  "version": "2.3.0",
-  "description": "Ultra-light native Windows privacy, geo-spoofing, and leak protection desktop app built with Tauri v2 (Rust + WebView2)",
+  "version": "2.4.0",
+  "description": "Ultra-light native Windows & Linux privacy, geo-spoofing, and leak protection desktop app built with Tauri v2 (Rust)",
   "scripts": {
     "clean": "node -e \"const fs=require('fs');for(const d of ['dist','dist-ui'])fs.rmSync(d,{recursive:true,force:true});\"",
     "typecheck": "tsc -p tsconfig.renderer.json --noEmit",
     "build:ui": "tsc -p tsconfig.renderer.json && node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('dist-ui',{recursive:true});for(const f of ['index.html','styles.css','tauri-bridge.js'])fs.copyFileSync(p.join('src/renderer',f),p.join('dist-ui',f));const js=p.join('dist/.renderer-tmp/renderer','app.js');if(fs.existsSync(js))fs.copyFileSync(js,p.join('dist-ui','app.js'));const logo=p.join('assets','logo-64.png');if(fs.existsSync(logo))fs.copyFileSync(logo,p.join('dist-ui','logo.png'));fs.rmSync('dist',{recursive:true,force:true});\"",
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "build:linux": "tauri build --bundles deb,appimage"
   },
   "keywords": [
     "privacy",

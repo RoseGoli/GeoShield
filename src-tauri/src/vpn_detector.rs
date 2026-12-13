@@ -55,6 +55,7 @@ const VPN_KEYWORDS: &[&str] = &[
     "tun",
 ];
 
+#[cfg(windows)]
 const IGNORE_VIRTUAL_KEYWORDS: &[&str] = &[
     "loopback",
     "vethernet",
@@ -69,7 +70,28 @@ const IGNORE_VIRTUAL_KEYWORDS: &[&str] = &[
     "kernel debug",
 ];
 
+#[cfg(not(windows))]
+const IGNORE_VIRTUAL_KEYWORDS: &[&str] = &[
+    "loopback",
+    "docker",
+    "vmware",
+    "virtualbox",
+    "bluetooth",
+    "veth",
+    "virbr",
+    "vmnet",
+    "vboxnet",
+    "podman",
+    "cni",
+    "flannel",
+    "kube",
+];
+
 fn is_ignored_virtual(name: &str, description: &str) -> bool {
+    let lower_name = name.to_lowercase();
+    if lower_name == "lo" || lower_name.starts_with("br-") {
+        return true;
+    }
     let combined = format!("{} {}", name, description).to_lowercase();
     IGNORE_VIRTUAL_KEYWORDS.iter().any(|kw| combined.contains(kw))
 }
@@ -100,6 +122,7 @@ fn classify_vpn(name: &str, description: &str, section_header: &str) -> (bool, O
     (false, None)
 }
 
+#[cfg(windows)]
 fn clean_ip(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     for suffix in ["(Preferred)", "(preferred)", "(Tentative)", "(tentative)"] {
@@ -111,6 +134,7 @@ fn clean_ip(raw: &str) -> String {
     s.trim().to_string()
 }
 
+#[cfg(windows)]
 fn parse_ipconfig_all(output: &str) -> Vec<NetworkAdapterSummary> {
     let mut adapters = Vec::new();
     let mut current_header = String::new();
@@ -258,6 +282,7 @@ fn parse_ipconfig_all(output: &str) -> Vec<NetworkAdapterSummary> {
     adapters
 }
 
+#[cfg(windows)]
 pub async fn detect_vpn_status() -> VpnStatus {
     let now = chrono::Utc::now().to_rfc3339();
     let res = run_exe("ipconfig.exe", &["/all"], 4000).await;
@@ -269,6 +294,132 @@ pub async fn detect_vpn_status() -> VpnStatus {
     }
 
     let all_adapters = parse_ipconfig_all(&res.stdout);
+    finalize_vpn_status(all_adapters, now)
+}
+
+#[cfg(not(windows))]
+fn read_linux_resolv_dns() -> Vec<String> {
+    let mut dns = Vec::new();
+    if let Ok(content) = std::fs::read_to_string("/etc/resolv.conf") {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("nameserver") {
+                let ip = rest.trim().split_whitespace().next().unwrap_or("");
+                if !ip.is_empty() && !dns.contains(&ip.to_string()) {
+                    dns.push(ip.to_string());
+                }
+            }
+        }
+    }
+    dns
+}
+
+#[cfg(not(windows))]
+fn classify_linux_interface(name: &str, link_type: &str) -> (bool, Option<String>) {
+    if is_ignored_virtual(name, link_type) {
+        return (false, None);
+    }
+    let lower = name.to_lowercase();
+    for prefix in [
+        "tun", "tap", "wg", "ppp", "utun", "zt", "cscotun", "nordlynx", "mullvad", "proton",
+        "tailscale", "warp", "cloudflare", "sing", "mihomo", "clash", "hiddify", "v2ray",
+        "xray", "nekobox", "amnezia",
+    ] {
+        if lower.starts_with(prefix) {
+            return (true, Some(format!("Matched Linux VPN interface \"{}\"", name)));
+        }
+    }
+    classify_vpn(name, link_type, "")
+}
+
+#[cfg(not(windows))]
+pub async fn detect_vpn_status() -> VpnStatus {
+    let now = chrono::Utc::now().to_rfc3339();
+    let res = run_exe("ip", &["-j", "addr", "show", "up"], 4000).await;
+    if !res.ok || res.stdout.is_empty() {
+        return VpnStatus {
+            checked_at: now,
+            ..Default::default()
+        };
+    }
+
+    let Ok(ifaces) = serde_json::from_str::<Vec<serde_json::Value>>(&res.stdout) else {
+        return VpnStatus {
+            checked_at: now,
+            ..Default::default()
+        };
+    };
+
+    let system_dns = read_linux_resolv_dns();
+    let mut all_adapters = Vec::new();
+
+    for iface in ifaces {
+        let name = iface
+            .get("ifname")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if name.is_empty() || name == "lo" {
+            continue;
+        }
+        let link_type = iface
+            .get("link_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let operstate = iface
+            .get("operstate")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UNKNOWN");
+        if operstate.eq_ignore_ascii_case("DOWN") {
+            continue;
+        }
+
+        let mut ipv4 = Vec::new();
+        let mut ipv6 = Vec::new();
+        if let Some(addr_info) = iface.get("addr_info").and_then(|v| v.as_array()) {
+            for a in addr_info {
+                let fam = a.get("family").and_then(|v| v.as_str()).unwrap_or("");
+                let local = a.get("local").and_then(|v| v.as_str()).unwrap_or("");
+                if local.is_empty() {
+                    continue;
+                }
+                if fam == "inet" && !local.starts_with("127.") && !local.starts_with("169.254.") {
+                    ipv4.push(local.to_string());
+                } else if fam == "inet6"
+                    && local != "::1"
+                    && !local.to_lowercase().starts_with("fe80:")
+                {
+                    ipv6.push(local.to_string());
+                }
+            }
+        }
+
+        if ipv4.is_empty() && ipv6.is_empty() {
+            continue;
+        }
+
+        let (is_vpn, vpn_reason) = classify_linux_interface(&name, &link_type);
+        all_adapters.push(NetworkAdapterSummary {
+            description: if link_type.is_empty() {
+                name.clone()
+            } else {
+                format!("{} ({})", name, link_type)
+            },
+            name,
+            status: "Up".to_string(),
+            ipv4_addresses: ipv4,
+            ipv6_addresses: ipv6,
+            dns_servers: if is_vpn { system_dns.clone() } else { Vec::new() },
+            is_vpn,
+            vpn_reason,
+        });
+    }
+
+    finalize_vpn_status(all_adapters, now)
+}
+
+fn finalize_vpn_status(all_adapters: Vec<NetworkAdapterSummary>, now: String) -> VpnStatus {
     let active_vpn = all_adapters
         .iter()
         .find(|a| a.is_vpn && (!a.ipv4_addresses.is_empty() || !a.ipv6_addresses.is_empty()))
@@ -290,7 +441,10 @@ pub async fn detect_vpn_status() -> VpnStatus {
         adapter_description: active_vpn.as_ref().map(|a| a.description.clone()),
         vpn_ipv4: active_vpn.as_ref().and_then(|a| a.ipv4_addresses.first().cloned()),
         vpn_ipv6: active_vpn.as_ref().and_then(|a| a.ipv6_addresses.first().cloned()),
-        vpn_dns_servers: active_vpn.as_ref().map(|a| a.dns_servers.clone()).unwrap_or_default(),
+        vpn_dns_servers: active_vpn
+            .as_ref()
+            .map(|a| a.dns_servers.clone())
+            .unwrap_or_default(),
         vpn_process_paths: Vec::new(),
         physical_adapters,
         all_adapters,

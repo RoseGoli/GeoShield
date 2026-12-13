@@ -1,17 +1,17 @@
 <div align="center">
   <img src="assets/icon.png" alt="GeoShield Logo" width="96" height="96" />
   <h1>GeoShield</h1>
-  <p><strong>Ultra-Light Native Windows Privacy, Geo-Spoofing, WebRTC/DNS Shield &amp; Universal VPN Kill Switch</strong></p>
+  <p><strong>Ultra-Light Native Windows &amp; Linux Privacy, Geo-Spoofing, WebRTC/DNS Shield &amp; Universal VPN Kill Switch</strong></p>
 
   <p>
     <a href="https://github.com/RoseGoli/GeoShield/releases/latest">
       <img src="https://img.shields.io/github/v/release/RoseGoli/GeoShield?style=for-the-badge&color=16a34a&label=Release&cacheSeconds=300" alt="Latest Release" />
     </a>
     <a href="https://github.com/RoseGoli/GeoShield/actions/workflows/build-windows.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/RoseGoli/GeoShield/build-windows.yml?style=for-the-badge&label=Windows%20Build" alt="Windows Build" />
+      <img src="https://img.shields.io/github/actions/workflow/status/RoseGoli/GeoShield/build-windows.yml?style=for-the-badge&label=Windows%20%2B%20Linux%20Build" alt="Windows and Linux Build" />
     </a>
     <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-0f766e?style=for-the-badge" alt="Tauri v2 + Rust" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-1f2937?style=for-the-badge" alt="Windows 10/11" />
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Linux-1f2937?style=for-the-badge" alt="Windows 10/11 and Linux" />
     <img src="https://img.shields.io/badge/License-MIT-374151?style=for-the-badge" alt="MIT License" />
   </p>
 </div>
@@ -62,7 +62,7 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 - **Wi-Fi-Safe Universal VPN Kill Switch** — Supports all Windows VPN clients (WireGuard, OpenVPN, V2Ray/v2RayTun, Sing-Box, Clash, Hiddify, Proton, Mullvad, Windscribe, Nord, Tailscale, WARP, IKEv2/PPP/TUN, etc.). If your VPN drops, GeoShield blocks browsers, WebRTC STUN, HTTP, and IPv6 on physical adapters **without modifying Windows Firewall's global `DefaultOutboundAction`**—so Wi-Fi, DHCP, LAN, and VPN client reconnects never lock out.
 - **Guaranteed Restore on Quit, Crash & PC Shutdown** — Synchronously restores original timezone, GeoID, locale, browser policies, DNS policy, and removes all GeoShield firewall rules on app quit or Windows shutdown/logoff (`SetConsoleCtrlHandler`), plus arms a crash-safe `RunOnce` boot recovery script for sudden power loss.
 - **Custom Profiles (Max Privacy Default)** — Includes **Max Privacy** (active by default: Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync) and **Balanced**, with full CRUD, drag-and-drop & arrow reordering, and quick switching from the main view or system tray.
-- **Instant Atomic In-Place Updates (~5.3 MB)** — Checks GitHub Releases directly inside the app, validates the downloaded Windows PE binary (`MZ`), atomically swaps the running executable in-place via native NTFS rename + `ShellExecuteW` (zero uninstall/reinstall and zero external update scripts), and relaunches cleanly.
+- **Instant Atomic In-Place Updates** — Checks GitHub Releases directly inside the app, validates the binary (`MZ` on Windows, `ELF` on Linux AppImage), atomically swaps the executable in-place (zero uninstall/reinstall and auto-syncs Windows Installed Apps `DisplayVersion`), and relaunches cleanly.
 - **OS-Level WebRTC & Location Sensor Lockdown + Native Rust STUN Probe** — Writes Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, Vivaldi, Opera, and Firefox**, locks all Windows Location consent & `LocationAndSensors` layers (including `NonPackaged` Win32 browser access & Firefox Windows location provider), enforces Windows Firewall UDP/TCP STUN blocks, and includes a built-in native Rust **RFC 5389 UDP STUN client**.
 - **DNS & IPv6 Leak Prevention** — Disables Windows **Smart Multi-Homed Name Resolution**, blocks outbound TCP/UDP port `53` on physical non-VPN adapters, optionally blocks global IPv6 (`2000::/3`) on IPv4-only VPNs, and flushes the DNS cache.
 - **Full-Parity Browser Companion Extension (`v2.3.0`)** — Manifest V3 extension (`browser-companion/`) running in `world: "MAIN"` at `document_start` over a localhost-only bridge (`127.0.0.1:47821`): deterministic brand-compliant `navigator.geolocation` + `permissions.query`, full ICU-consistent `Intl.DateTimeFormat` + `Date.prototype` getters/formatters + `document.lastModified`, `navigator.language(s)` + `Intl.*` + MV3 `Accept-Language` HTTP header alignment, strict `RTCPeerConnection` + `getStats()` scrubbing, and native `Function.prototype.toString` masking.
@@ -72,11 +72,15 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 
 ## Download & Installation
 
-1. Open the **[Latest Release (v2.3.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
-2. Download either:
-   - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**5.3 MB**, no install required, supports instant in-place updates)
-   - **[`GeoShield-Setup-2.3.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.3.0.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
-3. Double-click to launch and accept the Windows Administrator UAC prompt.
+1. Open the **[Latest Release (v2.4.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+2. Choose your platform:
+   - **Windows 10 / 11 (x64):**
+     - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**~5.3 MB**, no install required, instant in-place updates)
+     - **[`GeoShield-Setup-2.4.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.4.0.exe)** — Lightweight Windows installer (**~3.9 MB**) with Start Menu & Desktop shortcut
+   - **Linux (x86_64):**
+     - **[`GeoShield-Linux-x86_64.AppImage`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-x86_64.AppImage)** — Portable universal Linux AppImage (`chmod +x` and run; supports instant in-place updates & `pkexec` elevation)
+     - **[`GeoShield-Linux-2.4.0-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.4.0-amd64.deb)** — Native Debian/Ubuntu/Mint/Pop!_OS package (`sudo apt install ./GeoShield-Linux-2.4.0-amd64.deb`)
+3. Launch GeoShield and approve elevation (UAC on Windows / Polkit `pkexec` on Linux) for full OS-level Timezone, Firewall (`netsh`/`nftables`), and Browser Policy protection.
 
 ### Optional: Browser Companion Extension (Chrome / Edge / Brave)
 1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
