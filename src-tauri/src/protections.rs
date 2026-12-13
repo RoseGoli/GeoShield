@@ -14,11 +14,21 @@ const LOCATION_CONSENT_HKLM: &str =
     "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location";
 const LOCATION_CONSENT_HKCU: &str =
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location";
+const LOCATION_CONSENT_NONPACKAGED_HKLM: &str =
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location\\NonPackaged";
+const LOCATION_CONSENT_NONPACKAGED_HKCU: &str =
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location\\NonPackaged";
+const DEVICE_ACCESS_LOCATION_HKCU: &str =
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\DeviceAccess\\Global\\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}";
+const LOCATION_SENSORS_POLICY_HKLM: &str =
+    "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors";
 const GEOSHIELD_LOCATION_HKCU: &str = "HKCU\\Software\\GeoShield\\ActiveLocation";
 const CHROMIUM_POLICY_KEYS: &[&str] = &[
     "HKLM\\SOFTWARE\\Policies\\Google\\Chrome",
     "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge",
     "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "HKLM\\SOFTWARE\\Policies\\Vivaldi",
+    "HKLM\\SOFTWARE\\Policies\\Opera Software",
 ];
 const FIREFOX_PREF_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox\\Preferences";
 const DNS_CLIENT_POLICY_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient";
@@ -98,6 +108,8 @@ pub fn apply_region_and_locale(
     if snapshot.original_locale.is_none() {
         snapshot.original_locale = get_current_locale();
     }
+    // Back up Geo\Name so restore/recovery ALWAYS reverts both Nation and ISO Name!
+    snapshot.add_registry_backup_once(query_registry_value(GEO_NATION_KEY, "Name"));
 
     if target.windows_geo_id > 0 {
         set_registry_sz(GEO_NATION_KEY, "Nation", &target.windows_geo_id.to_string());
@@ -111,12 +123,20 @@ pub fn apply_region_and_locale(
         set_registry_sz(INTL_KEY, "LocaleName", &target.locale);
     }
 
+    crate::win_utils::broadcast_intl_change();
     ActionResult::ok(format!("Region updated to {}.", target.country))
 }
 
 pub async fn restore_timezone_and_locale(snapshot: &SystemStateSnapshot, is_admin: bool) {
     if let Some(geo_id) = snapshot.original_geo_id {
         set_registry_sz(GEO_NATION_KEY, "Nation", &geo_id.to_string());
+    }
+    for entry in &snapshot.registry_backups {
+        if entry.key_path.eq_ignore_ascii_case(GEO_NATION_KEY)
+            && entry.value_name.eq_ignore_ascii_case("Name")
+        {
+            restore_registry_entry(entry);
+        }
     }
     if let Some(ref loc) = snapshot.original_locale {
         set_registry_sz(INTL_KEY, "LocaleName", loc);
@@ -129,10 +149,11 @@ pub async fn restore_timezone_and_locale(snapshot: &SystemStateSnapshot, is_admi
             }
         }
     }
+    crate::win_utils::broadcast_intl_change();
 }
 
 // ============================================================================
-// Location Spoofing (Native Registry — < 1 ms!)
+// Location Spoofing (Full Windows Sensor & Consent Lockdown — < 2 ms!)
 // ============================================================================
 
 pub fn enable_location_spoof(
@@ -140,33 +161,70 @@ pub fn enable_location_spoof(
     is_admin: bool,
     snapshot: &mut SystemStateSnapshot,
 ) -> ActionResult {
-    let user_backup = query_registry_value(LOCATION_CONSENT_HKCU, "Value");
-    snapshot.add_registry_backup_once(user_backup);
-    if is_admin {
-        let machine_backup = query_registry_value(LOCATION_CONSENT_HKLM, "Value");
-        snapshot.add_registry_backup_once(machine_backup);
+    // 1. User-level location consent (Packaged UWP + NonPackaged Win32 browsers + legacy DeviceAccess)
+    for (key, val_name) in [
+        (LOCATION_CONSENT_HKCU, "Value"),
+        (LOCATION_CONSENT_NONPACKAGED_HKCU, "Value"),
+        (DEVICE_ACCESS_LOCATION_HKCU, "Value"),
+    ] {
+        snapshot.add_registry_backup_once(query_registry_value(key, val_name));
+        set_registry_sz(key, val_name, "Deny");
     }
 
-    set_registry_sz(LOCATION_CONSENT_HKCU, "Value", "Deny");
+    // 2. Machine-level location consent + Enterprise Windows LocationAndSensors policy + Firefox OS geo
     if is_admin {
-        set_registry_sz(LOCATION_CONSENT_HKLM, "Value", "Deny");
+        for (key, val_name) in [
+            (LOCATION_CONSENT_HKLM, "Value"),
+            (LOCATION_CONSENT_NONPACKAGED_HKLM, "Value"),
+        ] {
+            snapshot.add_registry_backup_once(query_registry_value(key, val_name));
+            set_registry_sz(key, val_name, "Deny");
+        }
+        for policy_name in [
+            "DisableLocation",
+            "DisableWindowsLocationProvider",
+            "DisableLocationScripting",
+        ] {
+            snapshot.add_registry_backup_once(query_registry_value(
+                LOCATION_SENSORS_POLICY_HKLM,
+                policy_name,
+            ));
+            set_registry_dword(LOCATION_SENSORS_POLICY_HKLM, policy_name, 1);
+        }
+        // Prevent Firefox from falling back to Windows Wi-Fi/GPS location provider
+        snapshot.add_registry_backup_once(query_registry_value(
+            FIREFOX_PREF_KEY,
+            "geo.provider.ms-windows-location",
+        ));
+        set_registry_dword(FIREFOX_PREF_KEY, "geo.provider.ms-windows-location", 0);
     }
 
+    // 3. Publish active target metadata for diagnostics / local tools
     set_registry_sz(GEOSHIELD_LOCATION_HKCU, "City", &target.city);
     set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Country", &target.country);
     set_registry_sz(GEOSHIELD_LOCATION_HKCU, "CountryCode", &target.country_code);
     set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Latitude", &target.latitude.to_string());
     set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Longitude", &target.longitude.to_string());
     set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Timezone", &target.iana_timezone);
+    set_registry_sz(GEOSHIELD_LOCATION_HKCU, "Locale", &target.locale);
 
     ActionResult::ok(format!("Location spoofed to {}, {}.", target.city, target.country_code))
 }
 
 pub fn restore_location_spoof(snapshot: &SystemStateSnapshot, is_admin: bool) {
     for entry in &snapshot.registry_backups {
-        if entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_HKCU)
-            || (is_admin && entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_HKLM))
-        {
+        let is_user_loc = entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_HKCU)
+            || entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_NONPACKAGED_HKCU)
+            || entry.key_path.eq_ignore_ascii_case(DEVICE_ACCESS_LOCATION_HKCU);
+        let is_admin_loc = is_admin
+            && (entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_HKLM)
+                || entry.key_path.eq_ignore_ascii_case(LOCATION_CONSENT_NONPACKAGED_HKLM)
+                || entry.key_path.eq_ignore_ascii_case(LOCATION_SENSORS_POLICY_HKLM)
+                || (entry.key_path.eq_ignore_ascii_case(FIREFOX_PREF_KEY)
+                    && entry
+                        .value_name
+                        .eq_ignore_ascii_case("geo.provider.ms-windows-location")));
+        if is_user_loc || is_admin_loc {
             restore_registry_entry(entry);
         }
     }
@@ -232,10 +290,14 @@ pub async fn enable_webrtc_protection(
         set_registry_sz(key, "WebRtcIPHandling", policy_val);
     }
 
-    for pref in [
+    let mut firefox_prefs: Vec<&str> = vec![
         "media.peerconnection.ice.default_address_only",
         "media.peerconnection.ice.no_host",
-    ] {
+    ];
+    if strict_mode {
+        firefox_prefs.push("media.peerconnection.ice.proxy_only_if_behind_proxy");
+    }
+    for pref in firefox_prefs {
         let backup = query_registry_value(FIREFOX_PREF_KEY, pref);
         snapshot.add_registry_backup_once(backup);
         set_registry_dword(FIREFOX_PREF_KEY, pref, 1);
@@ -335,7 +397,8 @@ pub async fn disable_and_restore_webrtc(snapshot: &mut SystemStateSnapshot, is_a
         let is_target = CHROMIUM_POLICY_KEYS
             .iter()
             .any(|k| entry.key_path.eq_ignore_ascii_case(k))
-            || entry.key_path.eq_ignore_ascii_case(FIREFOX_PREF_KEY);
+            || (entry.key_path.eq_ignore_ascii_case(FIREFOX_PREF_KEY)
+                && entry.value_name.starts_with("media.peerconnection."));
         if is_target {
             restore_registry_entry(entry);
         }

@@ -123,6 +123,7 @@ impl RecoveryScriptService {
             if let Some(ref loc) = snap.original_locale {
                 set_registry_sz("HKCU\\Control Panel\\International", "LocaleName", loc);
             }
+            crate::win_utils::broadcast_intl_change();
             // 2. Timezone restore (native Win32 first, < 1 ms)
             if is_admin {
                 if let Some(ref tz) = snap.original_windows_timezone {

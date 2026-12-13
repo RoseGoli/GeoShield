@@ -315,3 +315,21 @@ pub fn acquire_single_instance_mutex() -> bool {
 
 #[cfg(not(windows))]
 pub fn release_single_instance_mutex() {}
+
+/// Broadcasts `WM_SETTINGCHANGE` ("intl") so Windows shell, system apps, and browsers
+/// immediately reload updated timezone, GeoID, and locale settings.
+#[cfg(windows)]
+pub fn broadcast_intl_change() {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendNotifyMessageW, HWND_BROADCAST, WM_SETTINGCHANGE,
+    };
+    let intl: Vec<u16> = OsStr::new("intl").encode_wide().chain(Some(0)).collect();
+    unsafe {
+        SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, intl.as_ptr() as isize);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn broadcast_intl_change() {}

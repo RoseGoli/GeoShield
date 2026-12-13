@@ -63,19 +63,19 @@ Flip the single master power switch—GeoShield detects your VPN public IP, alig
 - **Guaranteed Restore on Quit, Crash & PC Shutdown** — Synchronously restores original timezone, GeoID, locale, browser policies, DNS policy, and removes all GeoShield firewall rules on app quit or Windows shutdown/logoff (`SetConsoleCtrlHandler`), plus arms a crash-safe `RunOnce` boot recovery script for sudden power loss.
 - **Custom Profiles (Max Privacy Default)** — Includes **Max Privacy** (active by default: Strict WebRTC + Kill Switch + IPv6/DNS/Timezone/Locale sync) and **Balanced**, with full CRUD, drag-and-drop & arrow reordering, and quick switching from the main view or system tray.
 - **Instant Atomic In-Place Updates (~5.3 MB)** — Checks GitHub Releases directly inside the app, validates the downloaded Windows PE binary (`MZ`), atomically swaps the running executable in-place via native NTFS rename + `ShellExecuteW` (zero uninstall/reinstall and zero external update scripts), and relaunches cleanly.
-- **OS-Level WebRTC Leak Prevention + Native Rust STUN Probe** — Writes Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, and Firefox**, enforces Windows Firewall UDP STUN blocks, and includes a built-in native Rust **RFC 5389 UDP STUN client**.
+- **OS-Level WebRTC & Location Sensor Lockdown + Native Rust STUN Probe** — Writes Windows Enterprise Policies (`WebRtcIPHandling`) for **Chrome, Edge, Brave, Vivaldi, Opera, and Firefox**, locks all Windows Location consent & `LocationAndSensors` layers (including `NonPackaged` Win32 browser access & Firefox Windows location provider), enforces Windows Firewall UDP/TCP STUN blocks, and includes a built-in native Rust **RFC 5389 UDP STUN client**.
 - **DNS & IPv6 Leak Prevention** — Disables Windows **Smart Multi-Homed Name Resolution**, blocks outbound TCP/UDP port `53` on physical non-VPN adapters, optionally blocks global IPv6 (`2000::/3`) on IPv4-only VPNs, and flushes the DNS cache.
-- **Bundled Browser Companion Extension** — Optional Manifest V3 extension (`browser-companion/`) synced over a localhost-only HTTP bridge (`127.0.0.1:47821`) for exact `navigator.geolocation` coordinate spoofing (with realistic ±35m jitter), `Intl.DateTimeFormat` alignment, and dynamic DST-accurate `Date.prototype.getTimezoneOffset()` spoofing.
+- **Full-Parity Browser Companion Extension (`v2.3.0`)** — Manifest V3 extension (`browser-companion/`) running in `world: "MAIN"` at `document_start` over a localhost-only bridge (`127.0.0.1:47821`): deterministic brand-compliant `navigator.geolocation` + `permissions.query`, full ICU-consistent `Intl.DateTimeFormat` + `Date.prototype` getters/formatters + `document.lastModified`, `navigator.language(s)` + `Intl.*` + MV3 `Accept-Language` HTTP header alignment, strict `RTCPeerConnection` + `getStats()` scrubbing, and native `Function.prototype.toString` masking.
 - **Run as Administrator by Default** — Embeds `requireAdministrator` in the Windows manifest so double-clicking prompts UAC cleanly for full OS-level Timezone, Firewall, and Registry protection.
 
 ---
 
 ## Download & Installation
 
-1. Open the **[Latest Release (v2.2.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
+1. Open the **[Latest Release (v2.3.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**.
 2. Download either:
    - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**5.3 MB**, no install required, supports instant in-place updates)
-   - **[`GeoShield-Setup-2.2.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.2.0.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
+   - **[`GeoShield-Setup-2.3.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.3.0.exe)** — Lightweight Windows installer (**3.8 MB**) with Start Menu & Desktop shortcut
 3. Double-click to launch and accept the Windows Administrator UAC prompt.
 
 ### Optional: Browser Companion Extension (Chrome / Edge / Brave)
