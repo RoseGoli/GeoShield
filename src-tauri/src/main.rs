@@ -19,15 +19,12 @@ fn find_user_xauthority(uid: &str, home: &str) -> Option<String> {
             }
         }
     }
-    for candidate in [
+    [
         format!("{}/gdm/Xauthority", run_dir),
         format!("{}/.Xauthority", home),
-    ] {
-        if std::path::Path::new(&candidate).is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .find(|candidate| std::path::Path::new(candidate).is_file())
 }
 
 /// Discovers an active X11 / XWayland display socket from `/tmp/.X11-unix/` if `DISPLAY` was stripped.
