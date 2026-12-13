@@ -20,10 +20,10 @@
   <!-- Language Switcher -->
   <p>
     🌐 <strong>Language:</strong>
-    &nbsp;<strong><img src="docs/flags/gb.svg" width="18" height="12" alt="EN" /> English</strong>
-    &nbsp;|&nbsp;<a href="docs/README.ru.md"><img src="docs/flags/ru.svg" width="18" height="12" alt="RU" /> Русский</a>
-    &nbsp;|&nbsp;<a href="docs/README.fa.md"><img src="docs/flags/ir.svg" width="18" height="12" alt="FA" /> فارسی</a>
-    &nbsp;|&nbsp;<a href="docs/README.ar.md"><img src="docs/flags/sa.svg" width="18" height="12" alt="AR" /> العربية</a>
+    &nbsp;<strong><img src="docs/flags/gb.svg" width="18" height="12" alt="EN" />&#x200E; English</strong>&#x200E;
+    &nbsp;|&nbsp;&#x200E;<a href="docs/README.ru.md"><img src="docs/flags/ru.svg" width="18" height="12" alt="RU" />&#x200E; Русский</a>&#x200E;
+    &nbsp;|&nbsp;&#x200E;<a href="docs/README.fa.md"><img src="docs/flags/ir.svg" width="18" height="12" alt="FA" />&#x200E; فارسی&#x200E;</a>&#x200E;
+    &nbsp;|&nbsp;&#x200E;<a href="docs/README.ar.md"><img src="docs/flags/sa.svg" width="18" height="12" alt="AR" />&#x200E; العربية&#x200E;</a>
   </p>
 
   <!-- Quick Navigation Menu -->

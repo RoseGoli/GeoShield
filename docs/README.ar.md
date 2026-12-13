@@ -19,11 +19,11 @@
 
   <!-- Language Switcher -->
   <p>
-    🌐 <strong>اللغة:</strong>
-    &nbsp;<a href="../README.md"><img src="flags/gb.svg" width="18" height="12" alt="EN" /> English</a>
-    &nbsp;|&nbsp;<a href="README.ru.md"><img src="flags/ru.svg" width="18" height="12" alt="RU" /> Русский</a>
-    &nbsp;|&nbsp;<a href="README.fa.md"><img src="flags/ir.svg" width="18" height="12" alt="FA" /> فارسی</a>
-    &nbsp;|&nbsp;<strong><img src="flags/sa.svg" width="18" height="12" alt="AR" /> العربية</strong>
+    🌐 <strong>اللغة:</strong>&#x200E;
+    &nbsp;&#x200E;<a href="../README.md"><img src="flags/gb.svg" width="18" height="12" alt="EN" />&#x200E; English</a>&#x200E;
+    &nbsp;|&nbsp;&#x200E;<a href="README.ru.md"><img src="flags/ru.svg" width="18" height="12" alt="RU" />&#x200E; Русский</a>&#x200E;
+    &nbsp;|&nbsp;&#x200E;<a href="README.fa.md"><img src="flags/ir.svg" width="18" height="12" alt="FA" />&#x200E; فارسی&#x200E;</a>&#x200E;
+    &nbsp;|&nbsp;&#x200E;<strong><img src="flags/sa.svg" width="18" height="12" alt="AR" />&#x200E; العربية&#x200E;</strong>
   </p>
 
   <!-- Quick Navigation Menu -->
