@@ -53,9 +53,9 @@ fn wide_buf_to_string(buf: &[u16]) -> String {
 }
 
 #[cfg(windows)]
-fn copy_str_to_wide32(s: &str) -> [u16; 32] {
-    let mut out = [0u16; 32];
-    for (i, ch) in s.encode_utf16().take(31).enumerate() {
+fn copy_str_to_wide128(s: &str) -> [u16; 128] {
+    let mut out = [0u16; 128];
+    for (i, ch) in s.encode_utf16().take(127).enumerate() {
         out[i] = ch;
     }
     out
@@ -436,18 +436,41 @@ fn set_timezone_native_dynamic(dtzi: &DYNAMIC_TIME_ZONE_INFORMATION) -> bool {
     ok
 }
 
-/// Nuclear fallback: sets Windows's UTC offset directly via classic `SetTimeZoneInformation`.
-/// Works even if `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones` is completely broken!
+/// Nuclear fallback: sets Windows's UTC offset AND preserves `TimeZoneKeyName` via
+/// `SetDynamicTimeZoneInformation` (so Chrome/Edge/Windows map `Europe/Berlin` properly
+/// instead of falling back to alphabetical `Africa/Casablanca` / Morocco!).
+/// Falls back to classic `SetTimeZoneInformation` only if `SetDynamicTimeZoneInformation` fails.
 #[cfg(windows)]
-fn set_timezone_native_offset_fallback(label: &str, offset_minutes: i32) -> bool {
-    use windows_sys::Win32::System::Time::SetTimeZoneInformation;
+fn set_timezone_native_offset_fallback(tz_key_name: &str, offset_minutes: i32) -> bool {
+    use windows_sys::Win32::System::Time::{
+        SetDynamicTimeZoneInformation, SetTimeZoneInformation,
+    };
 
     let _ = enable_timezone_privilege();
-    let name_buf = copy_str_to_wide32(label);
+    let mut std_buf = [0u16; 32];
+    for (i, ch) in tz_key_name.encode_utf16().take(31).enumerate() {
+        std_buf[i] = ch;
+    }
+    let key_buf = copy_str_to_wide128(tz_key_name);
+
+    let mut dtzi: DYNAMIC_TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    dtzi.Bias = -offset_minutes;
+    dtzi.StandardName = std_buf;
+    dtzi.DaylightName = std_buf;
+    dtzi.StandardBias = 0;
+    dtzi.DaylightBias = 0;
+    dtzi.TimeZoneKeyName = key_buf;
+    dtzi.DynamicDaylightTimeDisabled = 1;
+
+    if unsafe { SetDynamicTimeZoneInformation(&dtzi) != 0 } {
+        broadcast_tz_change();
+        return true;
+    }
+
     let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
     tzi.Bias = -offset_minutes;
-    tzi.StandardName = name_buf;
-    tzi.DaylightName = name_buf;
+    tzi.StandardName = std_buf;
+    tzi.DaylightName = std_buf;
     tzi.StandardBias = 0;
     tzi.DaylightBias = 0;
 
@@ -458,7 +481,8 @@ fn set_timezone_native_offset_fallback(label: &str, offset_minutes: i32) -> bool
     ok
 }
 
-/// Regional sibling Windows TZ IDs + expected standard UTC offset (minutes, east positive).
+/// Strictly same-region sibling Windows TZ IDs + expected standard UTC offset (minutes, east positive).
+/// NEVER mixes different continents (e.g., never maps Europe to Morocco/Africa or US to South America!).
 fn regional_siblings_and_offset(win_tz: &str) -> (&'static [&'static str], Option<i32>) {
     match win_tz {
         "W. Europe Standard Time"
@@ -470,41 +494,38 @@ fn regional_siblings_and_offset(win_tz: &str) -> (&'static [&'static str], Optio
                 "Romance Standard Time",
                 "Central Europe Standard Time",
                 "Central European Standard Time",
-                "W. Central Africa Standard Time",
             ],
             Some(60),
         ),
-        "GMT Standard Time" | "Greenwich Standard Time" | "Morocco Standard Time" => (
+        "W. Central Africa Standard Time" => (&["W. Central Africa Standard Time"], Some(60)),
+        "Morocco Standard Time" => (&["Morocco Standard Time"], Some(0)),
+        "GMT Standard Time" | "Greenwich Standard Time" => (
             &["GMT Standard Time", "Greenwich Standard Time", "UTC"],
             Some(0),
         ),
-        "FLE Standard Time"
-        | "GTB Standard Time"
-        | "E. Europe Standard Time"
-        | "Israel Standard Time"
-        | "Egypt Standard Time"
-        | "South Africa Standard Time" => (
+        "FLE Standard Time" | "GTB Standard Time" | "E. Europe Standard Time" => (
             &[
                 "FLE Standard Time",
                 "GTB Standard Time",
                 "E. Europe Standard Time",
-                "South Africa Standard Time",
             ],
             Some(120),
         ),
-        "Turkey Standard Time"
-        | "Russian Standard Time"
-        | "Belarus Standard Time"
-        | "Arab Standard Time"
-        | "E. Africa Standard Time" => (
+        "Israel Standard Time" => (&["Israel Standard Time"], Some(120)),
+        "Egypt Standard Time" | "South Africa Standard Time" => (
+            &["South Africa Standard Time", "Egypt Standard Time"],
+            Some(120),
+        ),
+        "Turkey Standard Time" | "Russian Standard Time" | "Belarus Standard Time" => (
             &[
                 "Turkey Standard Time",
                 "Russian Standard Time",
-                "Arab Standard Time",
-                "E. Africa Standard Time",
+                "Belarus Standard Time",
             ],
             Some(180),
         ),
+        "Arab Standard Time" => (&["Arab Standard Time"], Some(180)),
+        "E. Africa Standard Time" => (&["E. Africa Standard Time"], Some(180)),
         "Iran Standard Time" => (&["Iran Standard Time"], Some(210)),
         "Arabian Standard Time"
         | "Azerbaijan Standard Time"
@@ -527,18 +548,15 @@ fn regional_siblings_and_offset(win_tz: &str) -> (&'static [&'static str], Optio
             Some(360),
         ),
         "SE Asia Standard Time" => (&["SE Asia Standard Time"], Some(420)),
-        "Singapore Standard Time"
-        | "China Standard Time"
-        | "Taipei Standard Time"
-        | "W. Australia Standard Time" => (
+        "Singapore Standard Time" | "China Standard Time" | "Taipei Standard Time" => (
             &[
                 "Singapore Standard Time",
                 "China Standard Time",
                 "Taipei Standard Time",
-                "W. Australia Standard Time",
             ],
             Some(480),
         ),
+        "W. Australia Standard Time" => (&["W. Australia Standard Time"], Some(480)),
         "Tokyo Standard Time" | "Korea Standard Time" => {
             (&["Tokyo Standard Time", "Korea Standard Time"], Some(540))
         }
@@ -548,24 +566,16 @@ fn regional_siblings_and_offset(win_tz: &str) -> (&'static [&'static str], Optio
             Some(600),
         ),
         "New Zealand Standard Time" => (&["New Zealand Standard Time", "UTC+12"], Some(720)),
-        "Eastern Standard Time" | "US Eastern Standard Time" | "SA Pacific Standard Time" => (
-            &[
-                "Eastern Standard Time",
-                "US Eastern Standard Time",
-                "SA Pacific Standard Time",
-            ],
+        "Eastern Standard Time" | "US Eastern Standard Time" => (
+            &["Eastern Standard Time", "US Eastern Standard Time"],
             Some(-300),
         ),
-        "Central Standard Time"
-        | "Central Standard Time (Mexico)"
-        | "Central America Standard Time" => (
-            &[
-                "Central Standard Time",
-                "Central Standard Time (Mexico)",
-                "Central America Standard Time",
-            ],
+        "SA Pacific Standard Time" => (&["SA Pacific Standard Time"], Some(-300)),
+        "Central Standard Time" | "Central Standard Time (Mexico)" => (
+            &["Central Standard Time", "Central Standard Time (Mexico)"],
             Some(-360),
         ),
+        "Central America Standard Time" => (&["Central America Standard Time"], Some(-360)),
         "Mountain Standard Time" | "US Mountain Standard Time" => {
             (&["Mountain Standard Time", "US Mountain Standard Time"], Some(-420))
         }
@@ -575,14 +585,12 @@ fn regional_siblings_and_offset(win_tz: &str) -> (&'static [&'static str], Optio
         ),
         "Alaskan Standard Time" => (&["Alaskan Standard Time", "UTC-09"], Some(-540)),
         "Hawaiian Standard Time" => (&["Hawaiian Standard Time"], Some(-600)),
-        "Atlantic Standard Time"
-        | "Pacific SA Standard Time"
-        | "Venezuela Standard Time"
-        | "SA Western Standard Time" => (
+        "Atlantic Standard Time" => (&["Atlantic Standard Time"], Some(-240)),
+        "Pacific SA Standard Time" | "Venezuela Standard Time" | "SA Western Standard Time" => (
             &[
-                "Atlantic Standard Time",
                 "SA Western Standard Time",
                 "Pacific SA Standard Time",
+                "Venezuela Standard Time",
             ],
             Some(-240),
         ),
@@ -608,12 +616,12 @@ fn order_candidates(
     utc_offset_hint: Option<&str>,
 ) -> Vec<InstalledTz> {
     let mut ordered: Vec<InstalledTz> = Vec::new();
-    let mut push_unique = |tz: &InstalledTz| {
-        if !ordered
+    let push_unique = |list: &mut Vec<InstalledTz>, tz: &InstalledTz| {
+        if !list
             .iter()
             .any(|x| x.key_name.eq_ignore_ascii_case(&tz.key_name))
         {
-            ordered.push(tz.clone());
+            list.push(tz.clone());
         }
     };
 
@@ -628,11 +636,11 @@ fn order_candidates(
                     .find(|t| t.key_name.eq_ignore_ascii_case(preferred_win_tz))
             })
         {
-            push_unique(exact);
+            push_unique(&mut ordered, exact);
         }
     }
 
-    // 2. Regional siblings that exist on this PC
+    // 2. Strictly same-region siblings that exist on this PC
     let (siblings, known_offset) = if preferred_win_tz.is_empty() {
         (&[][..], None)
     } else {
@@ -644,40 +652,54 @@ fn order_candidates(
             .find(|t| t.from_tzutil_list && t.key_name.eq_ignore_ascii_case(sib))
             .or_else(|| installed.iter().find(|t| t.key_name.eq_ignore_ascii_case(sib)))
         {
-            push_unique(found);
+            push_unique(&mut ordered, found);
         }
     }
 
-    // 3. Any installed timezone on THIS PC matching the target UTC offset
-    let target_offset = known_offset.or_else(|| utc_offset_hint.and_then(parse_utc_offset_minutes));
-    if let Some(off_min) = target_offset {
-        for tz in installed
-            .iter()
-            .filter(|t| t.from_tzutil_list && t.std_offset_minutes == off_min && t.observes_dst)
-        {
-            push_unique(tz);
-        }
-        for tz in installed
-            .iter()
-            .filter(|t| t.from_tzutil_list && t.std_offset_minutes == off_min)
-        {
-            push_unique(tz);
-        }
-        for tz in installed
-            .iter()
-            .filter(|t| t.std_offset_minutes == off_min && t.observes_dst)
-        {
-            push_unique(tz);
-        }
-        for tz in installed.iter().filter(|t| t.std_offset_minutes == off_min) {
-            push_unique(tz);
-        }
-        // Check off_min - 60 in case GeoIP utc_offset included active summer DST (+60m)
-        for tz in installed
-            .iter()
-            .filter(|t| t.std_offset_minutes == off_min - 60 && t.observes_dst)
-        {
-            push_unique(tz);
+    // 3. Generic offset-based match ONLY when no known region/sibling was found (unknown IANA zone)
+    //    NEVER cross-assigns Morocco Standard Time (Ramadan reverse-DST) or wrong-continent zones
+    //    when a known regional mapping like W. Europe Standard Time exists!
+    let wants_morocco = preferred_win_tz.eq_ignore_ascii_case("Morocco Standard Time");
+    if ordered.is_empty() {
+        let target_offset =
+            known_offset.or_else(|| utc_offset_hint.and_then(parse_utc_offset_minutes));
+        if let Some(off_min) = target_offset {
+            let allow = |t: &InstalledTz| {
+                wants_morocco || !t.key_name.eq_ignore_ascii_case("Morocco Standard Time")
+            };
+            for tz in installed
+                .iter()
+                .filter(|t| allow(t) && t.from_tzutil_list && t.std_offset_minutes == off_min && t.observes_dst)
+            {
+                push_unique(&mut ordered, tz);
+            }
+            for tz in installed
+                .iter()
+                .filter(|t| allow(t) && t.from_tzutil_list && t.std_offset_minutes == off_min)
+            {
+                push_unique(&mut ordered, tz);
+            }
+            for tz in installed
+                .iter()
+                .filter(|t| allow(t) && t.std_offset_minutes == off_min && t.observes_dst)
+            {
+                push_unique(&mut ordered, tz);
+            }
+            for tz in installed
+                .iter()
+                .filter(|t| allow(t) && t.std_offset_minutes == off_min)
+            {
+                push_unique(&mut ordered, tz);
+            }
+            // Only apply -60m summer-DST heuristic when offset came solely from an unmapped GeoIP string
+            if known_offset.is_none() {
+                for tz in installed
+                    .iter()
+                    .filter(|t| allow(t) && t.std_offset_minutes == off_min - 60 && t.observes_dst)
+                {
+                    push_unique(&mut ordered, tz);
+                }
+            }
         }
     }
 
@@ -879,10 +901,20 @@ mod tests {
     fn resolves_installed_windows_timezones() {
         let cur = get_current_windows_timezone_fast();
         assert!(cur.is_some());
-        let eu = resolve_best_installed_timezone("W. Europe Standard Time", Some("+01:00"));
-        assert!(!eu.is_empty());
+        let installed = enumerate_installed_sync();
+        let eu_cands = order_candidates(&installed, "W. Europe Standard Time", Some("+01:00"));
+        assert!(!eu_cands.is_empty());
+        assert_eq!(eu_cands[0].key_name, "W. Europe Standard Time");
+        assert!(
+            !eu_cands
+                .iter()
+                .any(|c| c.key_name.eq_ignore_ascii_case("Morocco Standard Time")
+                    || c.key_name.eq_ignore_ascii_case("W. Central Africa Standard Time")),
+            "European UTC+1 must NEVER include Morocco or West Central Africa!"
+        );
         let fallback_unknown = resolve_best_installed_timezone("NonExistent Fake TZ", Some("+01:00"));
         assert_ne!(fallback_unknown, "NonExistent Fake TZ");
+        assert_ne!(fallback_unknown, "Morocco Standard Time");
         let empty_with_offset = resolve_best_installed_timezone("", Some("-05:00"));
         assert!(!empty_with_offset.is_empty());
         assert_ne!(empty_with_offset, "UTC");
