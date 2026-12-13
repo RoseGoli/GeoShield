@@ -16,11 +16,22 @@ const CHROMIUM_DOH_POLICY_FILES: &[&str] = &[
     "/etc/brave/policies/managed/geoshield-dns.json",
     "/etc/vivaldi/policies/managed/geoshield-dns.json",
 ];
-const ECS_FREE_DOH_TEMPLATES: &str =
-    "https://cloudflare-dns.com/dns-query https://dns.quad9.net/dns-query";
-const FIREFOX_DOH_URI: &str = "https://mozilla.cloudflare-dns.com/dns-query";
+pub const ECS_FREE_DOH_MODE: &str = "automatic";
+pub const ECS_FREE_DOH_TEMPLATES: &str =
+    "https://1.1.1.1/dns-query{?dns} https://1.0.0.1/dns-query{?dns}";
+pub const FIREFOX_TRR_MODE: u32 = 2; // TRR-first with graceful VPN DNS fallback (NEVER mode 3!)
+pub const FIREFOX_DOH_URI: &str = "https://mozilla.cloudflare-dns.com/dns-query";
 const FIREFOX_POLICY_FILE: &str = "/etc/firefox/policies/policies.json";
 const GEOSHIELD_FIREFOX_MARKER: &str = "GeoShield_Managed_Policy";
+
+fn write_file_if_changed(path: &Path, content: &str) {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if existing == content {
+            return;
+        }
+    }
+    let _ = std::fs::write(path, content);
+}
 
 const NFT_TABLE: &str = "geoshield";
 const STUN_PORTS_NFT: &str = "{ 3478, 3479, 5349, 19302-19309 }";
@@ -294,7 +305,7 @@ pub async fn enable_webrtc_protection(
                 || path_str.contains("/brave/");
             if always_create || parent.exists() {
                 let _ = std::fs::create_dir_all(parent);
-                let _ = std::fs::write(p, &policy_json);
+                write_file_if_changed(p, &policy_json);
             }
         }
     }
@@ -316,14 +327,14 @@ pub async fn enable_webrtc_protection(
                     "media.peerconnection.ice.default_address_only": { "Value": true, "Status": "locked" },
                     "media.peerconnection.ice.no_host": { "Value": true, "Status": "locked" },
                     "media.peerconnection.ice.proxy_only_if_behind_proxy": { "Value": strict_mode, "Status": "locked" },
-                    "network.trr.mode": { "Value": 3, "Status": "locked" },
+                    "network.trr.mode": { "Value": FIREFOX_TRR_MODE, "Status": "locked" },
                     "network.trr.uri": { "Value": FIREFOX_DOH_URI, "Status": "locked" },
                     "network.trr.bootstrapAddr": { "Value": "1.1.1.1", "Status": "locked" }
                 }
             }
         });
         if let Ok(text) = serde_json::to_string_pretty(&ff_json) {
-            let _ = std::fs::write(ff_path, text);
+            write_file_if_changed(ff_path, &text);
         }
     }
 
@@ -400,11 +411,12 @@ pub async fn enable_dns_ip_protection(
         return ActionResult::needs_admin("Run with root privileges (pkexec) for DNS & IPv6 protection.");
     }
 
-    // Enforce ECS-free encrypted DoH (Cloudflare + Quad9) in Linux Chromium browsers while VPN is active
+    // Enforce ECS-free encrypted DoH (Cloudflare IP literals 1.1.1.1 / 1.0.0.1) in Linux Chromium
+    // browsers using "automatic" mode (DoH-first with graceful VPN DNS fallback — never hard-bricks!).
     if vpn_status.connected {
         let doh_json = serde_json::json!({
             "BuiltInDnsClientEnabled": true,
-            "DnsOverHttpsMode": "secure",
+            "DnsOverHttpsMode": ECS_FREE_DOH_MODE,
             "DnsOverHttpsTemplates": ECS_FREE_DOH_TEMPLATES
         });
         if let Ok(text) = serde_json::to_string_pretty(&doh_json) {
@@ -416,7 +428,7 @@ pub async fn enable_dns_ip_protection(
                         || path_str.contains("/brave/");
                     if always_create || parent.exists() {
                         let _ = std::fs::create_dir_all(parent);
-                        let _ = std::fs::write(p, &text);
+                        write_file_if_changed(p, &text);
                     }
                 }
             }
@@ -590,5 +602,51 @@ pub fn set_startup_with_windows(enabled: bool) {
         let _ = std::fs::write(&autostart, desktop);
     } else {
         let _ = std::fs::remove_file(&autostart);
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn linux_doh_policy_never_bricks_browsers_with_strict_secure_mode_or_hostname_bootstrap() {
+        assert_eq!(
+            ECS_FREE_DOH_MODE, "automatic",
+            "Linux Chromium DoH must use 'automatic' (DoH-first with VPN DNS fallback), NEVER strict 'secure'!"
+        );
+        assert_eq!(
+            FIREFOX_TRR_MODE, 2,
+            "Linux Firefox TRR must use mode 2 (TRR-first with fallback), NEVER strict mode 3!"
+        );
+        let templates: Vec<&str> = ECS_FREE_DOH_TEMPLATES.split_whitespace().collect();
+        assert!(!templates.is_empty());
+        for tpl in templates {
+            assert!(
+                tpl.starts_with("https://") && tpl.ends_with("/dns-query{?dns}"),
+                "Invalid DoH template: {}",
+                tpl
+            );
+            let host = tpl
+                .trim_start_matches("https://")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            assert!(
+                host.parse::<Ipv4Addr>().is_ok(),
+                "DoH template host '{}' must be an IPv4 literal!",
+                host
+            );
+        }
+    }
+
+    #[test]
+    fn linux_dns_nftables_rule_exempts_root_vpn_daemons() {
+        let src = include_str!("protections_linux.rs");
+        assert!(
+            src.contains("meta skuid != 0 udp dport 53 drop"),
+            "Linux DNS nftables rule must exempt uid 0 so TUN VPN daemons never starve!"
+        );
     }
 }

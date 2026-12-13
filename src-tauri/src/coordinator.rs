@@ -57,6 +57,12 @@ pub struct Coordinator {
     pub app_handle: Mutex<Option<AppHandle>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeoResyncScope {
+    None,
+    LocationOnly,
+}
+
 impl Coordinator {
     pub fn new() -> Arc<Self> {
         let base_appdata = std::env::var("GEOSHIELD_USER_CONFIG_HOME")
@@ -67,6 +73,10 @@ impl Coordinator {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("GeoShield")
             .join("GeoShieldData");
+        Self::new_in_dir(base_appdata)
+    }
+
+    pub fn new_in_dir(base_appdata: PathBuf) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&base_appdata);
 
         let settings_path = base_appdata.join("settings.json");
@@ -417,6 +427,31 @@ impl Coordinator {
         ips.join(",")
     }
 
+    /// Pure invariant: whenever a VPN tunnel IS connected and Kill Switch is still engaged,
+    /// ALWAYS unlock immediately regardless of previous transition state.
+    pub fn should_auto_unlock_kill_switch(vpn_connected: bool, kill_switch_engaged: bool) -> bool {
+        vpn_connected && kill_switch_engaged
+    }
+
+    /// Classifies a periodic GeoIP change so dual-stack IPv4<->IPv6 flips (or same-city VPN pool
+    /// IPs) NEVER trigger firewall teardown/rebuild or `ipconfig /flushdns` churn!
+    pub fn classify_geo_ip_change(
+        prev: Option<&GeoLocationInfo>,
+        next: &GeoLocationInfo,
+    ) -> GeoResyncScope {
+        let Some(prev) = prev else {
+            return GeoResyncScope::LocationOnly;
+        };
+        let same_location = prev.country_code.eq_ignore_ascii_case(&next.country_code)
+            && prev.iana_timezone.eq_ignore_ascii_case(&next.iana_timezone)
+            && prev.city.eq_ignore_ascii_case(&next.city);
+        if same_location {
+            GeoResyncScope::None
+        } else {
+            GeoResyncScope::LocationOnly
+        }
+    }
+
     async fn vpn_watch_loop(self: Arc<Self>) {
         let mut ticks: u64 = 0;
         let mut last_phys_sig = String::new();
@@ -474,7 +509,7 @@ impl Coordinator {
             // SELF-HEALING INVARIANT: Whenever VPN IS connected while Kill Switch is still engaged
             // (even if `was_connected` was already true due to a concurrent refresh/wake!), ALWAYS
             // immediately unlock Kill Switch so browsers can NEVER stay stuck blocked!
-            if now_connected && prev_ks {
+            if Self::should_auto_unlock_kill_switch(now_connected, prev_ks) {
                 self.add_log(
                     LogSeverity::Success,
                     "VPN",
@@ -593,26 +628,45 @@ impl Coordinator {
                 ticks = 0;
                 if enabled && auto_mode && now_connected {
                     if let Some(geo) = fetch_current_geo_ip().await {
-                        let ip_changed = {
+                        let (ip_changed, scope) = {
                             let st = self.state.lock().await;
-                            st.last_vpn_ip.as_deref() != Some(geo.ip.as_str())
+                            let changed = st.last_vpn_ip.as_deref() != Some(geo.ip.as_str());
+                            let sc = Self::classify_geo_ip_change(st.geo_ip.as_ref(), &geo);
+                            (changed, sc)
                         };
                         if ip_changed {
-                            self.add_log(
-                                LogSeverity::Info,
-                                "GeoIP",
-                                format!("VPN exit changed to {} ({}, {}). Re-syncing.", geo.ip, geo.city, geo.country_code),
-                            )
-                            .await;
-                            {
-                                let mut st = self.state.lock().await;
-                                st.last_vpn_ip = Some(geo.ip.clone());
-                                st.geo_ip = Some(geo);
-                                // Invalidate stale STUN result from previous VPN server!
-                                st.leak_report.stun_result = None;
+                            match scope {
+                                GeoResyncScope::None => {
+                                    // Dual-stack IPv4<->IPv6 or same-city VPN pool flip:
+                                    // update displayed IP quietly with ZERO firewall / DNS churn!
+                                    let mut st = self.state.lock().await;
+                                    st.last_vpn_ip = Some(geo.ip.clone());
+                                    st.geo_ip = Some(geo);
+                                    drop(st);
+                                    self.emit_state().await;
+                                }
+                                GeoResyncScope::LocationOnly => {
+                                    self.add_log(
+                                        LogSeverity::Info,
+                                        "GeoIP",
+                                        format!(
+                                            "VPN location changed to {} ({}, {}). Syncing timezone & location.",
+                                            geo.ip, geo.city, geo.country_code
+                                        ),
+                                    )
+                                    .await;
+                                    {
+                                        let mut st = self.state.lock().await;
+                                        st.last_vpn_ip = Some(geo.ip.clone());
+                                        st.geo_ip = Some(geo);
+                                        st.leak_report.stun_result = None;
+                                    }
+                                    // Lightweight location-only sync: updates TZ/GeoID/Locale/Bridge
+                                    // WITHOUT tearing down firewall rules or flushing DNS!
+                                    let _ = self.sync_location_and_timezone_only().await;
+                                    let _ = self.run_leak_test().await;
+                                }
                             }
-                            let _ = self.apply_all_active_protections().await;
-                            let _ = self.run_leak_test().await;
                         }
                     }
                 }
@@ -713,6 +767,77 @@ impl Coordinator {
         }
         self.emit_state().await;
         result
+    }
+
+    /// Lightweight location/timezone/locale/bridge sync used when the VPN exit switches
+    /// countries/cities while the VPN tunnel & physical network adapters stayed intact.
+    /// Deliberately avoids tearing down firewall rules, rewriting unchanged browser policies,
+    /// or calling `ipconfig /flushdns` so active browser tabs & streams never hiccup!
+    pub async fn sync_location_and_timezone_only(&self) -> ActionResult {
+        let _ops = self.ops_lock.lock().await;
+        let (settings, geo_ip, is_admin) = {
+            let st = self.state.lock().await;
+            (st.settings.clone(), st.geo_ip.clone(), st.is_admin)
+        };
+        if !settings.protection_enabled {
+            return ActionResult::ok("Protection is OFF.");
+        }
+        let target = Self::resolve_target(&settings, geo_ip.as_ref());
+        {
+            let mut st = self.state.lock().await;
+            st.active_target = target.clone();
+        }
+        let mut snap = self.ensure_snapshot().await;
+        if let Some(ref t) = target {
+            if settings.location_spoofing_enabled {
+                let _ = protections::enable_location_spoof(t, is_admin, &mut snap);
+            }
+            let _ = protections::apply_region_and_locale(t, settings.locale_sync_enabled, &mut snap);
+            if settings.timezone_spoofing_enabled {
+                let utc_hint = geo_ip
+                    .as_ref()
+                    .map(|g| g.utc_offset.clone())
+                    .filter(|s| !s.trim().is_empty());
+                #[cfg(windows)]
+                let target_os_tz = &t.windows_timezone;
+                #[cfg(not(windows))]
+                let target_os_tz = &t.iana_timezone;
+                let (r, applied) = protections::apply_timezone(
+                    target_os_tz,
+                    utc_hint.as_deref(),
+                    is_admin,
+                    &mut snap,
+                )
+                .await;
+                if r.ok {
+                    self.add_log(LogSeverity::Success, "Timezone", r.message).await;
+                } else {
+                    self.add_log(LogSeverity::Error, "Timezone", r.message).await;
+                }
+                if let Some(applied_tz) = applied {
+                    let mut st = self.state.lock().await;
+                    if let Some(ref mut active) = st.active_target {
+                        #[cfg(windows)]
+                        {
+                            active.windows_timezone = applied_tz;
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            active.iana_timezone = applied_tz;
+                        }
+                    }
+                }
+            }
+        }
+        self.save_snapshot_sync(&snap);
+        {
+            let mut st = self.state.lock().await;
+            st.snapshot = Some(snap);
+        }
+        self.sync_bridge_payload().await;
+        self.refresh_fast_leak_vectors().await;
+        self.emit_state().await;
+        ActionResult::ok("Location & timezone synced cleanly.")
     }
 
     pub async fn apply_all_active_protections(&self) -> ActionResult {
@@ -2010,9 +2135,86 @@ fn load_snapshot_file(path: &PathBuf) -> Option<SystemStateSnapshot> {
 mod tests {
     use super::*;
 
+    fn sample_geo(ip: &str, city: &str, cc: &str, tz: &str) -> GeoLocationInfo {
+        GeoLocationInfo {
+            ip: ip.to_string(),
+            ipv6: None,
+            country: cc.to_string(),
+            country_code: cc.to_string(),
+            region: String::new(),
+            city: city.to_string(),
+            latitude: 40.71,
+            longitude: -74.01,
+            windows_timezone: iana_to_windows_timezone(tz).map(|s| s.to_string()),
+            iana_timezone: tz.to_string(),
+            utc_offset: "-05:00".to_string(),
+            isp: "TestISP".to_string(),
+            org: "TestOrg".to_string(),
+            asn: "AS12345".to_string(),
+            provider: "test".to_string(),
+            fetched_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    fn make_isolated_coord(test_name: &str) -> (Arc<Coordinator>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "geoshield-test-{}-{}",
+            test_name,
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let coord = Coordinator::new_in_dir(dir.clone());
+        (coord, dir)
+    }
+
+    #[test]
+    fn dual_stack_ip_flap_same_city_never_triggers_firewall_or_dns_churn() {
+        // Exact regression caught in production logs: v2RayTun alternating between IPv4 and IPv6
+        // in the same city every 16s previously triggered full firewall rebuild + /flushdns!
+        let v4 = sample_geo("135.136.3.74", "New York City", "US", "America/New_York");
+        let v6 = sample_geo(
+            "2a0d:5600:281:5b67:3913:33a:c7c9:1204",
+            "New York City",
+            "US",
+            "America/New_York",
+        );
+        assert_eq!(
+            Coordinator::classify_geo_ip_change(Some(&v4), &v6),
+            GeoResyncScope::None,
+            "Dual-stack IPv4<->IPv6 flip in the same city must NOT trigger resync/churn!"
+        );
+        assert_eq!(
+            Coordinator::classify_geo_ip_change(Some(&v6), &v4),
+            GeoResyncScope::None
+        );
+    }
+
+    #[test]
+    fn vpn_city_or_country_change_uses_location_only_sync() {
+        let ny = sample_geo("135.136.3.74", "New York City", "US", "America/New_York");
+        let fra = sample_geo("193.108.117.141", "Frankfurt am Main", "DE", "Europe/Berlin");
+        let chi = sample_geo("198.51.100.10", "Chicago", "US", "America/Chicago");
+        assert_eq!(
+            Coordinator::classify_geo_ip_change(Some(&ny), &fra),
+            GeoResyncScope::LocationOnly
+        );
+        assert_eq!(
+            Coordinator::classify_geo_ip_change(Some(&ny), &chi),
+            GeoResyncScope::LocationOnly
+        );
+    }
+
+    #[test]
+    fn kill_switch_always_self_heals_when_vpn_connected() {
+        assert!(Coordinator::should_auto_unlock_kill_switch(true, true));
+        assert!(!Coordinator::should_auto_unlock_kill_switch(true, false));
+        assert!(!Coordinator::should_auto_unlock_kill_switch(false, true));
+        assert!(!Coordinator::should_auto_unlock_kill_switch(false, false));
+    }
+
     #[tokio::test]
-    async fn refresh_all_never_deadlocks() {
-        let coord = Coordinator::new();
+    async fn refresh_all_never_deadlocks_and_stays_isolated() {
+        let (coord, tmp_dir) = make_isolated_coord("refresh-deadlock");
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(20),
             coord.refresh_all(false),
@@ -2029,5 +2231,6 @@ mod tests {
         )
         .await;
         assert!(ks_res.is_ok(), "Coordinator::unlock_kill_switch deadlocked!");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

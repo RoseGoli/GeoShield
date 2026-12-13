@@ -11,6 +11,18 @@ fn make_client(timeout_ms: u64) -> Option<reqwest::Client> {
         .ok()
 }
 
+/// IPv4-preferred client for primary GeoIP detection so dual-stack VPN tunnels (e.g. v2RayTun /
+/// sing-box) don't alternate randomly between IPv4 and IPv6 addresses on every periodic poll.
+fn make_ipv4_client(timeout_ms: u64) -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .local_address(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)))
+        .timeout(Duration::from_millis(timeout_ms))
+        .user_agent(format!("GeoShield/{}", crate::models::APP_VERSION))
+        .build()
+        .ok()
+        .or_else(|| make_client(timeout_ms))
+}
+
 fn str_field(v: &Value, key: &str, default: &str) -> String {
     v.get(key)
         .and_then(|x| x.as_str())
@@ -231,7 +243,7 @@ pub async fn fetch_current_geo_ip() -> Option<GeoLocationInfo> {
 }
 
 async fn fetch_current_geo_ip_once() -> Option<GeoLocationInfo> {
-    let client = make_client(4500)?;
+    let client = make_ipv4_client(4500)?;
     let ipv6_handle = tokio::spawn(detect_public_ipv6());
 
     type Parser = fn(&Value) -> Option<GeoLocationInfo>;

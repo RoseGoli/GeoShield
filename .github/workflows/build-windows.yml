@@ -26,6 +26,8 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Rust cargo cache
         uses: Swatinem/rust-cache@v2
@@ -38,9 +40,11 @@ jobs:
       - name: TypeScript typecheck & UI build
         run: npm run typecheck && npm run build:ui
 
-      - name: Rust unit tests (Windows)
+      - name: Rust unit tests & Clippy (Windows)
         working-directory: src-tauri
-        run: cargo test --lib
+        run: |
+          cargo test --lib
+          cargo clippy --all-targets -- -D warnings
 
       - name: Build GeoShield Tauri v2 Windows binaries
         run: npm run build

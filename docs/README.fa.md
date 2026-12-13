@@ -104,11 +104,11 @@
 <a id="download"></a>
 ## ⬇️ دانلود و نصب
 
-وارد صفحه **[آخرین نسخه (v2.8.0)](https://github.com/RoseGoli/GeoShield/releases/latest)** شوید و فایل مخصوص سیستم‌عامل خود را دانلود کنید:
+وارد صفحه **[آخرین نسخه (v2.8.1)](https://github.com/RoseGoli/GeoShield/releases/latest)** شوید و فایل مخصوص سیستم‌عامل خود را دانلود کنید:
 
 ### 🪟 ویندوز ۱۰ / ۱۱ (۶۴ بیتی)
 - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — فایل پرتابل تک‌فایل (**~۵.۶ مگابایت**، بدون نیاز به نصب، با آپدیت خودکار درون‌برنامه‌ای)
-- **[`GeoShield-Setup-2.8.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.0.exe)** — فایل نصب‌کننده سبک (**~۴.۲ مگابایت**) همراه با شورتکات دسکتاپ و منوی استارت
+- **[`GeoShield-Setup-2.8.1.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.1.exe)** — فایل نصب‌کننده سبک (**~۴.۲ مگابایت**) همراه با شورتکات دسکتاپ و منوی استارت
 
 > 💡 نسخه ویندوز به‌صورت پیش‌فرض با دسترسی `requireAdministrator` تنظیم شده تا هنگام اجرا پنجره UAC باز شود و محافظت کامل تایم‌زون، فایروال و رجیستری فعال گردد.
 
@@ -124,12 +124,12 @@ chmod +x GeoShield-Linux-x86_64.AppImage
 
 <div dir="rtl">
 
-- **[`GeoShield-Linux-2.8.0-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.0-amd64.deb)** — بسته رسمی Debian / Ubuntu / Mint / Pop!_OS (**~۳.۰ مگابایت**):
+- **[`GeoShield-Linux-2.8.1-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.1-amd64.deb)** — بسته رسمی Debian / Ubuntu / Mint / Pop!_OS (**~۳.۰ مگابایت**):
 
 </div>
 
 ```bash
-sudo apt install ./GeoShield-Linux-2.8.0-amd64.deb
+sudo apt install ./GeoShield-Linux-2.8.1-amd64.deb
 ```
 
 <div dir="rtl">

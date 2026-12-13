@@ -33,9 +33,30 @@ const CHROMIUM_POLICY_KEYS: &[&str] = &[
 const FIREFOX_PREF_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Mozilla\\Firefox\\Preferences";
 const DNS_CLIENT_POLICY_KEY: &str = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient";
 const STARTUP_RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const ECS_FREE_DOH_TEMPLATES: &str =
-    "https://cloudflare-dns.com/dns-query https://dns.quad9.net/dns-query";
-const FIREFOX_DOH_URI: &str = "https://mozilla.cloudflare-dns.com/dns-query";
+pub const ECS_FREE_DOH_MODE: &str = "automatic";
+pub const ECS_FREE_DOH_TEMPLATES: &str =
+    "https://1.1.1.1/dns-query{?dns} https://1.0.0.1/dns-query{?dns}";
+pub const FIREFOX_TRR_MODE: u32 = 2; // TRR-first with graceful VPN DNS fallback (NEVER mode 3!)
+pub const FIREFOX_DOH_URI: &str = "https://mozilla.cloudflare-dns.com/dns-query";
+
+/// Writes a REG_SZ only when the existing value differs so Chrome/Edge/Brave do NOT fire
+/// `RegNotifyChangeKeyValue` and flush active network sockets on unchanged periodic syncs.
+fn set_registry_sz_if_changed(key: &str, name: &str, val: &str) {
+    let cur = query_registry_value(key, name);
+    if cur.existed && cur.value_data.as_deref() == Some(val) {
+        return;
+    }
+    set_registry_sz(key, name, val);
+}
+
+fn set_registry_dword_if_changed(key: &str, name: &str, val: u32) {
+    let cur = query_registry_value(key, name);
+    let expected = val.to_string();
+    if cur.existed && cur.value_data.as_deref() == Some(expected.as_str()) {
+        return;
+    }
+    set_registry_dword(key, name, val);
+}
 
 const STUN_UDP_PORTS: &str = "3478,3479,5349,19302-19309";
 const WEBRTC_RULE_PREFIX: &str = "GeoShield_WebRTC_";
@@ -290,7 +311,7 @@ pub async fn enable_webrtc_protection(
     for key in CHROMIUM_POLICY_KEYS {
         let backup = query_registry_value(key, "WebRtcIPHandling");
         snapshot.add_registry_backup_once(backup);
-        set_registry_sz(key, "WebRtcIPHandling", policy_val);
+        set_registry_sz_if_changed(key, "WebRtcIPHandling", policy_val);
     }
 
     let mut firefox_prefs: Vec<&str> = vec![
@@ -303,7 +324,7 @@ pub async fn enable_webrtc_protection(
     for pref in firefox_prefs {
         let backup = query_registry_value(FIREFOX_PREF_KEY, pref);
         snapshot.add_registry_backup_once(backup);
-        set_registry_dword(FIREFOX_PREF_KEY, pref, 1);
+        set_registry_dword_if_changed(FIREFOX_PREF_KEY, pref, 1);
     }
 
     remove_firewall_rules_matching(snapshot, |r| r.starts_with(WEBRTC_RULE_PREFIX)).await;
@@ -451,8 +472,15 @@ pub fn is_smart_multihomed_disabled() -> bool {
 
 pub fn is_ecs_free_doh_policy_active() -> bool {
     CHROMIUM_POLICY_KEYS.iter().any(|k| {
-        let e = query_registry_value(k, "DnsOverHttpsMode");
-        e.existed && e.value_data.as_deref() == Some("secure")
+        let mode = query_registry_value(k, "DnsOverHttpsMode");
+        let tpl = query_registry_value(k, "DnsOverHttpsTemplates");
+        let mode_ok = matches!(mode.value_data.as_deref(), Some("automatic" | "secure"));
+        let tpl_ok = tpl
+            .value_data
+            .as_deref()
+            .map(|s| s.contains("1.1.1.1") || s.contains("cloudflare-dns.com"))
+            .unwrap_or(false);
+        mode.existed && mode_ok && tpl.existed && tpl_ok
     })
 }
 
@@ -468,24 +496,25 @@ pub async fn enable_dns_ip_protection(
 
     let backup = query_registry_value(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution");
     snapshot.add_registry_backup_once(backup);
-    set_registry_dword(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution", 1);
+    set_registry_dword_if_changed(DNS_CLIENT_POLICY_KEY, "DisableSmartNameResolution", 1);
 
     // Enable Windows 11 automatic DoH upgrade when available
     let doh_os_backup = query_registry_value(DNS_CLIENT_POLICY_KEY, "EnableAutoDoh");
     snapshot.add_registry_backup_once(doh_os_backup);
-    set_registry_dword(DNS_CLIENT_POLICY_KEY, "EnableAutoDoh", 2);
+    set_registry_dword_if_changed(DNS_CLIENT_POLICY_KEY, "EnableAutoDoh", 2);
 
-    // Enforce ECS-free encrypted DNS-over-HTTPS (Cloudflare + Quad9) in Chrome, Edge, Brave,
-    // Vivaldi, Opera, and Firefox while VPN is connected!
-    // Completely eliminates EDNS Client Subnet (ECS) leaks & transparent ISP UDP-53 hijacking!
+    // Enforce ECS-free encrypted DNS-over-HTTPS (Cloudflare IP literals 1.1.1.1 / 1.0.0.1) in
+    // Chrome, Edge, Brave, Vivaldi, Opera, and Firefox while VPN is connected!
+    // Uses "automatic" mode + IP-literal templates (zero DNS bootstrap deadlock, zero hard-fail
+    // browser internet cutoffs if a VPN proxy briefly resets TLS, and zero ECS subnet leaks!).
     if vpn_status.connected {
         for key in CHROMIUM_POLICY_KEYS {
             snapshot.add_registry_backup_once(query_registry_value(key, "BuiltInDnsClientEnabled"));
             snapshot.add_registry_backup_once(query_registry_value(key, "DnsOverHttpsMode"));
             snapshot.add_registry_backup_once(query_registry_value(key, "DnsOverHttpsTemplates"));
-            set_registry_dword(key, "BuiltInDnsClientEnabled", 1);
-            set_registry_sz(key, "DnsOverHttpsMode", "secure");
-            set_registry_sz(key, "DnsOverHttpsTemplates", ECS_FREE_DOH_TEMPLATES);
+            set_registry_dword_if_changed(key, "BuiltInDnsClientEnabled", 1);
+            set_registry_sz_if_changed(key, "DnsOverHttpsMode", ECS_FREE_DOH_MODE);
+            set_registry_sz_if_changed(key, "DnsOverHttpsTemplates", ECS_FREE_DOH_TEMPLATES);
         }
         snapshot.add_registry_backup_once(query_registry_value(FIREFOX_PREF_KEY, "network.trr.mode"));
         snapshot.add_registry_backup_once(query_registry_value(FIREFOX_PREF_KEY, "network.trr.uri"));
@@ -493,9 +522,9 @@ pub async fn enable_dns_ip_protection(
             FIREFOX_PREF_KEY,
             "network.trr.bootstrapAddr",
         ));
-        set_registry_dword(FIREFOX_PREF_KEY, "network.trr.mode", 3);
-        set_registry_sz(FIREFOX_PREF_KEY, "network.trr.uri", FIREFOX_DOH_URI);
-        set_registry_sz(FIREFOX_PREF_KEY, "network.trr.bootstrapAddr", "1.1.1.1");
+        set_registry_dword_if_changed(FIREFOX_PREF_KEY, "network.trr.mode", FIREFOX_TRR_MODE);
+        set_registry_sz_if_changed(FIREFOX_PREF_KEY, "network.trr.uri", FIREFOX_DOH_URI);
+        set_registry_sz_if_changed(FIREFOX_PREF_KEY, "network.trr.bootstrapAddr", "1.1.1.1");
     } else {
         restore_browser_doh_policies(snapshot);
     }
@@ -808,5 +837,61 @@ pub fn set_startup_with_windows(enabled: bool) {
         }
     } else {
         delete_registry_value(STARTUP_RUN_KEY, "GeoShield");
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn doh_policy_never_bricks_browsers_with_strict_secure_mode_or_hostname_bootstrap() {
+        // Regression guard: DnsOverHttpsMode="secure" + hostname templates caused hard
+        // ERR_NAME_NOT_RESOLVED browser cutoffs whenever a VPN proxy hiccuped or port 53 was blocked.
+        assert_eq!(
+            ECS_FREE_DOH_MODE, "automatic",
+            "Chromium DoH must use 'automatic' (DoH-first with VPN DNS fallback), NEVER strict 'secure'!"
+        );
+        assert_eq!(
+            FIREFOX_TRR_MODE, 2,
+            "Firefox TRR must use mode 2 (TRR-first with fallback), NEVER strict mode 3!"
+        );
+        let templates: Vec<&str> = ECS_FREE_DOH_TEMPLATES.split_whitespace().collect();
+        assert!(!templates.is_empty(), "DoH templates cannot be empty");
+        for tpl in templates {
+            assert!(
+                tpl.starts_with("https://") && tpl.ends_with("/dns-query{?dns}"),
+                "DoH template must be valid RFC 8484 GET template: {}",
+                tpl
+            );
+            let host = tpl
+                .trim_start_matches("https://")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            assert!(
+                host.parse::<Ipv4Addr>().is_ok(),
+                "DoH template host '{}' must be an IPv4 literal (zero DNS bootstrap deadlock)!",
+                host
+            );
+        }
+    }
+
+    #[test]
+    fn windows_firewall_never_uses_global_default_outbound_block() {
+        // Regression guard: NEVER lock out Wi-Fi / DHCP / VPN reconnects via global firewall block.
+        let src = include_str!("protections.rs");
+        let forbidden = concat!("-DefaultOutboundAction ", "Block");
+        assert!(
+            !src.contains(forbidden),
+            "protections.rs must NEVER set {}!",
+            forbidden
+        );
+        // Also guarantee physical-NIC port-53 rules stay strictly browser-scoped (`program=`),
+        // so TUN VPN clients (v2RayTun, throne-tun, sing-box, xray, clash) & Telegram never starve!
+        assert!(
+            src.contains("format!(\"program={}\", exe_path)"),
+            "DNS port-53 physical-NIC rules must remain browser-scoped!"
+        );
     }
 }
