@@ -480,8 +480,10 @@ pub async fn enable_dns_ip_protection(
     // Completely eliminates EDNS Client Subnet (ECS) leaks & transparent ISP UDP-53 hijacking!
     if vpn_status.connected {
         for key in CHROMIUM_POLICY_KEYS {
+            snapshot.add_registry_backup_once(query_registry_value(key, "BuiltInDnsClientEnabled"));
             snapshot.add_registry_backup_once(query_registry_value(key, "DnsOverHttpsMode"));
             snapshot.add_registry_backup_once(query_registry_value(key, "DnsOverHttpsTemplates"));
+            set_registry_dword(key, "BuiltInDnsClientEnabled", 1);
             set_registry_sz(key, "DnsOverHttpsMode", "secure");
             set_registry_sz(key, "DnsOverHttpsTemplates", ECS_FREE_DOH_TEMPLATES);
         }
@@ -591,7 +593,8 @@ pub fn restore_browser_doh_policies(snapshot: &SystemStateSnapshot) {
         let is_chromium_doh = CHROMIUM_POLICY_KEYS
             .iter()
             .any(|k| entry.key_path.eq_ignore_ascii_case(k))
-            && (entry.value_name.eq_ignore_ascii_case("DnsOverHttpsMode")
+            && (entry.value_name.eq_ignore_ascii_case("BuiltInDnsClientEnabled")
+                || entry.value_name.eq_ignore_ascii_case("DnsOverHttpsMode")
                 || entry.value_name.eq_ignore_ascii_case("DnsOverHttpsTemplates"));
         let is_ff_doh = entry.key_path.eq_ignore_ascii_case(FIREFOX_PREF_KEY)
             && entry.value_name.starts_with("network.trr.");

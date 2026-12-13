@@ -403,6 +403,7 @@ pub async fn enable_dns_ip_protection(
     // Enforce ECS-free encrypted DoH (Cloudflare + Quad9) in Linux Chromium browsers while VPN is active
     if vpn_status.connected {
         let doh_json = serde_json::json!({
+            "BuiltInDnsClientEnabled": true,
             "DnsOverHttpsMode": "secure",
             "DnsOverHttpsTemplates": ECS_FREE_DOH_TEMPLATES
         });

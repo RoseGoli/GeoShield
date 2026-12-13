@@ -112,13 +112,16 @@
     );
   }
 
-  function isStrictWebrtcActive() {
+  function isWebrtcProtectionActive() {
     return Boolean(
       activeProfile &&
         activeProfile.active &&
-        activeProfile.webrtcProtectionEnabled &&
-        activeProfile.webrtcStrictMode
+        activeProfile.webrtcProtectionEnabled
     );
+  }
+
+  function isStrictWebrtcActive() {
+    return Boolean(isWebrtcProtectionActive() && activeProfile.webrtcStrictMode);
   }
 
   // ==========================================================================
@@ -804,7 +807,7 @@
     if (typeof origGetStats === 'function') {
       OrigPC.prototype.getStats = maskAsNative(async function getStats(...args) {
         const stats = await origGetStats.apply(this, args);
-        if (!isStrictWebrtcActive() || !stats || typeof stats.forEach !== 'function') {
+        if (!isWebrtcProtectionActive() || !stats || typeof stats.forEach !== 'function') {
           return stats;
         }
         const cleaned = new Map();
@@ -821,6 +824,31 @@
         });
         return cleaned;
       }, 'getStats');
+    }
+
+    // Scrub private/local LAN host IP candidates from SDP & onicecandidate so local adapter IPs
+    // (192.168.x.x, 172.16-31.x.x, 10.x.x.x) never leak to sites like ip.realix.pro!
+    const LOCAL_HOST_CAND_RE = /^a=candidate:.*\s(10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+)\s.*\styp\s+host\b/i;
+    const origLocalDescDesc = Object.getOwnPropertyDescriptor(OrigPC.prototype, 'localDescription');
+    if (origLocalDescDesc && typeof origLocalDescDesc.get === 'function') {
+      const origGetLocalDesc = origLocalDescDesc.get;
+      try {
+        Object.defineProperty(OrigPC.prototype, 'localDescription', {
+          get: maskAsNative(function localDescription() {
+            const desc = origGetLocalDesc.call(this);
+            if (!desc || !desc.sdp || !isWebrtcProtectionActive()) return desc;
+            const filtered = desc.sdp
+              .split(/\r?\n/)
+              .filter((line) => !LOCAL_HOST_CAND_RE.test(line))
+              .join('\r\n');
+            return { type: desc.type, sdp: filtered };
+          }, 'get localDescription'),
+          enumerable: true,
+          configurable: true
+        });
+      } catch {
+        // Ignore non-configurable
+      }
     }
 
     const WrappedPC = maskAsNative(function RTCPeerConnection(config, constraints) {
