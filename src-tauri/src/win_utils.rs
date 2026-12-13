@@ -224,44 +224,210 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     Ok(())
 }
 
-/// Launches the current executable elevated via Polkit (`pkexec`), preserving
-/// X11 / Wayland display environment variables so the GUI window opens cleanly.
 #[cfg(target_os = "linux")]
-pub fn relaunch_as_admin() -> Result<(), String> {
-    let exe = std::env::var("APPIMAGE")
-        .ok()
-        .filter(|s| !s.is_empty())
+const LINUX_ROOT_READY_STAMP: &str = "/tmp/geoshield-root-ready";
+
+/// Launches the current executable elevated via Polkit (`pkexec`) with:
+/// - `xhost +SI:localuser:root` so root can open an X11/XWayland window on Ubuntu/Fedora/Arch/Wayland
+/// - WebKitGTK root/sandbox/DMA-BUF safety env vars (prevents bwrap/EGL SIGSEGV)
+/// - `setsid()` detachment so parent exit never sends SIGHUP to the elevated app
+/// - User config & Desktop path preservation (`GEOSHIELD_USER_CONFIG_HOME`, `GEOSHIELD_USER_DESKTOP`)
+/// - Startup handshake (`/tmp/geoshield-root-ready`) so Cancel/failure NEVER crashes or closes the app!
+#[cfg(target_os = "linux")]
+pub async fn relaunch_as_admin_async() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let has_pkexec = Path::new("/usr/bin/pkexec").exists()
+        || Command::new("which")
+            .arg("pkexec")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    if !has_pkexec {
+        return Err(
+            "pkexec (Polkit) is not installed. Run GeoShield with: sudo -E geoshield".to_string(),
+        );
+    }
+
+    let appimage = std::env::var("APPIMAGE").ok().filter(|s| !s.is_empty());
+    let exe = appimage
+        .as_ref()
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| "Unable to determine executable path.".to_string())?;
 
+    // Remove any stale root-ready stamp before spawning
+    let _ = std::fs::remove_file(LINUX_ROOT_READY_STAMP);
+
+    let display = std::env::var("DISPLAY").ok().filter(|s| !s.trim().is_empty());
+    if display.is_some() {
+        // Grant local root access to current X11/XWayland display (standard safe desktop pattern)
+        let _ = Command::new("xhost")
+            .arg("+SI:localuser:root")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
     let mut args: Vec<String> = vec!["env".to_string()];
-    for var in [
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XAUTHORITY",
-        "XDG_RUNTIME_DIR",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_CURRENT_DESKTOP",
-    ] {
+    if let Some(ref d) = display {
+        args.push(format!("DISPLAY={}", d));
+        args.push("GDK_BACKEND=x11".to_string());
+    } else if let Ok(wd) = std::env::var("WAYLAND_DISPLAY") {
+        if !wd.is_empty() {
+            args.push(format!("WAYLAND_DISPLAY={}", wd));
+        }
+        if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
+            if !rt.is_empty() {
+                args.push(format!("XDG_RUNTIME_DIR={}", rt));
+            }
+        }
+    }
+
+    for var in ["XAUTHORITY", "XDG_CURRENT_DESKTOP", "LANG"] {
         if let Ok(val) = std::env::var(var) {
             if !val.is_empty() {
                 args.push(format!("{}={}", var, val));
             }
         }
     }
+
+    // Preserve the desktop user's config, Desktop, and username across root elevation
+    if let Some(cfg) = dirs::config_dir() {
+        args.push(format!("GEOSHIELD_USER_CONFIG_HOME={}", cfg.to_string_lossy()));
+    }
+    if let Some(desk) = dirs::desktop_dir() {
+        args.push(format!("GEOSHIELD_USER_DESKTOP={}", desk.to_string_lossy()));
+    }
+    if let Ok(user) = std::env::var("USER") {
+        if !user.is_empty() {
+            args.push(format!("GEOSHIELD_ORIG_USER={}", user));
+        }
+    }
+    if let Ok(dbus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+        if !dbus.is_empty() {
+            args.push(format!("GEOSHIELD_ORIG_DBUS={}", dbus));
+        }
+    }
+
+    // WebKitGTK root/sandbox/DMA-BUF crash guards
+    args.push("WEBKIT_DISABLE_DMABUF_RENDERER=1".to_string());
+    args.push("WEBKIT_DISABLE_COMPOSITING_MODE=1".to_string());
+    args.push("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1".to_string());
+    args.push("NO_AT_BRIDGE=1".to_string());
+    if appimage.is_some() {
+        args.push("APPIMAGE_EXTRACT_AND_RUN=1".to_string());
+    }
+
     args.push(exe.to_string_lossy().to_string());
 
-    std::process::Command::new("pkexec")
-        .args(&args)
+    let mut cmd = Command::new("pkexec");
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    // Detach into its own session so parent exit never sends SIGHUP to pkexec / root GeoShield
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+
+    let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to elevate with pkexec: {}. Run with sudo or install polkit.", e))?;
-    Ok(())
+        .map_err(|e| format!("Failed to start pkexec: {}", e))?;
+
+    // Wait until EITHER the elevated GeoShield signals readiness OR pkexec exits with error/cancel
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        if Path::new(LINUX_ROOT_READY_STAMP).exists() {
+            let _ = std::fs::remove_file(LINUX_ROOT_READY_STAMP);
+            return Ok(());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                let code = status.code().unwrap_or(-1);
+                if code == 126 {
+                    return Err("Elevation cancelled by user.".to_string());
+                }
+                return Err(format!(
+                    "pkexec failed (exit {}). You can also launch from terminal: sudo -E {}",
+                    code,
+                    exe.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("geoshield")
+                ));
+            }
+            Ok(None) => {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            Err(e) => {
+                return Err(format!("Failed checking pkexec status: {}", e));
+            }
+        }
+    }
+
+    Err("Timed out waiting for elevated GeoShield window to start.".to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub fn signal_linux_root_ready() {
+    if is_administrator() {
+        let _ = std::fs::write(LINUX_ROOT_READY_STAMP, "ready\n");
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            LINUX_ROOT_READY_STAMP,
+            std::fs::Permissions::from_mode(0o644),
+        );
+    }
 }
 
 #[cfg(all(not(windows), not(target_os = "linux")))]
 pub fn relaunch_as_admin() -> Result<(), String> {
     Err("Admin elevation is not supported on this OS.".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_xdg_open(target: &Path) -> Result<(), String> {
+    // When running elevated via pkexec, run xdg-open as the original desktop user if available
+    if is_administrator() {
+        if let Ok(orig_user) = std::env::var("GEOSHIELD_ORIG_USER") {
+            if !orig_user.is_empty()
+                && orig_user
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+            {
+                let mut cmd = std::process::Command::new("runuser");
+                cmd.args(["-u", &orig_user, "--", "env"]);
+                if let Ok(d) = std::env::var("DISPLAY") {
+                    if !d.is_empty() {
+                        cmd.arg(format!("DISPLAY={}", d));
+                    }
+                }
+                if let Ok(dbus) = std::env::var("GEOSHIELD_ORIG_DBUS") {
+                    if !dbus.is_empty() {
+                        cmd.arg(format!("DBUS_SESSION_BUS_ADDRESS={}", dbus));
+                    }
+                }
+                cmd.arg("xdg-open").arg(target);
+                if cmd.spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    std::process::Command::new("xdg-open")
+        .arg(target)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Opens a folder in the OS file manager (Windows Explorer / Linux xdg-open).
@@ -275,10 +441,7 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        let mut cmd = std::process::Command::new("xdg-open");
-        cmd.arg(path);
-        cmd.spawn().map_err(|e| e.to_string())?;
-        Ok(())
+        spawn_linux_xdg_open(path)
     }
     #[cfg(all(not(windows), not(target_os = "linux")))]
     {
@@ -297,7 +460,7 @@ pub fn reveal_file(path: &Path) {
     #[cfg(target_os = "linux")]
     {
         if let Some(parent) = path.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+            let _ = spawn_linux_xdg_open(parent);
         }
     }
     #[cfg(all(not(windows), not(target_os = "linux")))]
@@ -353,20 +516,18 @@ pub fn release_single_instance_mutex() {
 #[cfg(unix)]
 pub fn acquire_single_instance_mutex() -> bool {
     use std::ffi::CString;
-    let lock_path = std::env::var("XDG_RUNTIME_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(|d| format!("{}/geoshield.lock", d))
-        .unwrap_or_else(|| "/tmp/geoshield-single-instance.lock".to_string());
-
+    // Use a consistent world-writable /tmp lock path so switching between normal user
+    // and root (pkexec) never causes EACCES or mismatched XDG_RUNTIME_DIR lock paths!
+    let lock_path = "/tmp/geoshield-single-instance.lock";
     let Ok(cpath) = CString::new(lock_path) else {
         return true;
     };
     unsafe {
-        let fd = libc::open(cpath.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o600);
+        let fd = libc::open(cpath.as_ptr(), libc::O_CREAT | libc::O_RDWR, 0o666);
         if fd < 0 {
             return true;
         }
+        let _ = libc::fchmod(fd, 0o666);
         if libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) != 0 {
             libc::close(fd);
             return false;

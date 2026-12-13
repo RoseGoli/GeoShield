@@ -129,7 +129,11 @@ pub async fn restore_timezone_and_locale(snapshot: &SystemStateSnapshot, is_admi
 // ============================================================================
 
 fn active_location_file() -> PathBuf {
-    dirs::config_dir()
+    std::env::var("GEOSHIELD_USER_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::config_dir)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("GeoShield")
         .join("active-location.json")
@@ -507,7 +511,11 @@ pub async fn disengage_kill_switch(snapshot: &mut SystemStateSnapshot, is_admin:
 // ============================================================================
 
 pub fn set_startup_with_windows(enabled: bool) {
-    let autostart = dirs::config_dir()
+    let autostart = std::env::var("GEOSHIELD_USER_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::config_dir)
         .unwrap_or_else(|| PathBuf::from("."))
         .join("autostart")
         .join("geoshield.desktop");

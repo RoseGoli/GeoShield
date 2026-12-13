@@ -1781,3 +1781,24 @@ body.state-protected .power-switch {
     scroll-behavior: auto !important;
   }
 }
+
+/* Compact vertical rhythm on shorter screens or taller Linux system fonts */
+@media (max-height: 610px) {
+  .view-home {
+    padding: 8px 12px 10px;
+    gap: 7px;
+  }
+  .hero-panel {
+    padding: 10px 12px;
+  }
+  .power-switch {
+    width: 72px;
+    height: 72px;
+  }
+  .location-panel {
+    padding: 9px 11px;
+  }
+  .qp-card {
+    height: 42px;
+  }
+}

@@ -20,12 +20,14 @@ mod win_utils;
 use coordinator::Coordinator;
 use models::{ActionResult, DashboardState, ManualOverrideConfig, ProtectionProfile};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 
 static GLOBAL_COORDINATOR: OnceLock<Arc<Coordinator>> = OnceLock::new();
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
@@ -202,16 +204,38 @@ async fn relaunch_admin(
     if win_utils::is_administrator() {
         return Ok(ActionResult::ok("Already running as Administrator."));
     }
-    coord.restore_sync_for_shutdown();
-    win_utils::release_single_instance_mutex();
-    match win_utils::relaunch_as_admin() {
-        Ok(_) => {
-            app.exit(0);
-            Ok(ActionResult::ok("Relaunching as Administrator..."))
+
+    #[cfg(target_os = "linux")]
+    {
+        // Release single-instance lock so the elevated instance can start, while keeping THIS
+        // window alive until root GeoShield confirms startup (or re-acquiring on Cancel/error!).
+        win_utils::release_single_instance_mutex();
+        match win_utils::relaunch_as_admin_async().await {
+            Ok(_) => {
+                coord.restore_sync_for_shutdown();
+                app.exit(0);
+                Ok(ActionResult::ok("Elevated instance started."))
+            }
+            Err(e) => {
+                let _ = win_utils::acquire_single_instance_mutex();
+                Ok(ActionResult::err(e))
+            }
         }
-        Err(e) => {
-            let _ = win_utils::acquire_single_instance_mutex();
-            Ok(ActionResult::err(e))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        coord.restore_sync_for_shutdown();
+        win_utils::release_single_instance_mutex();
+        match win_utils::relaunch_as_admin() {
+            Ok(_) => {
+                app.exit(0);
+                Ok(ActionResult::ok("Relaunching as Administrator..."))
+            }
+            Err(e) => {
+                let _ = win_utils::acquire_single_instance_mutex();
+                Ok(ActionResult::err(e))
+            }
         }
     }
 }
@@ -273,7 +297,8 @@ async fn window_close(
     app: AppHandle,
     coord: State<'_, Arc<Coordinator>>,
 ) -> Result<(), String> {
-    let minimize_to_tray = { coord.state.lock().await.settings.minimize_to_tray };
+    let minimize_to_tray = TRAY_AVAILABLE.load(Ordering::SeqCst)
+        && coord.state.lock().await.settings.minimize_to_tray;
     if minimize_to_tray {
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.hide();
@@ -363,6 +388,9 @@ pub fn run() {
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    win_utils::signal_linux_root_ready();
+
     let coord = Coordinator::new();
     let _ = GLOBAL_COORDINATOR.set(Arc::clone(&coord));
 
@@ -399,11 +427,12 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if let Some(coord) = GLOBAL_COORDINATOR.get() {
-                    let minimize_to_tray = coord
-                        .state
-                        .try_lock()
-                        .map(|s| s.settings.minimize_to_tray)
-                        .unwrap_or(true);
+                    let minimize_to_tray = TRAY_AVAILABLE.load(Ordering::SeqCst)
+                        && coord
+                            .state
+                            .try_lock()
+                            .map(|s| s.settings.minimize_to_tray)
+                            .unwrap_or(true);
                     if minimize_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
@@ -415,22 +444,31 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
-            // Ensure WebView2 zoom is strictly 1.0 and clamp window cleanly inside the monitor's
-            // logical work area (handles 125%/150%/175% DPI laptops & small 1366x768 screens).
+            // Ensure WebView zoom is 1.0 and fit window cleanly inside the monitor's logical work area.
+            // Guard against Wayland/Linux returning 0x0 work_area before surface mapping!
             if let Some(win) = handle.get_webview_window("main") {
                 let _ = win.set_zoom(1.0);
+                let (default_w, default_h) = (396.0_f64, 648.0_f64);
                 if let Ok(Some(mon)) = win.current_monitor().or_else(|_| win.primary_monitor()) {
                     let scale = mon.scale_factor().max(1.0);
                     let work = mon.work_area();
                     let work_w = (work.size.width as f64) / scale;
                     let work_h = (work.size.height as f64) / scale;
-                    let target_w = 380.0_f64.min((work_w - 24.0).max(340.0));
-                    let target_h = 620.0_f64.min((work_h - 32.0).max(460.0));
-                    let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
+                    // Only clamp down if the monitor reports a valid non-zero work area smaller than default
+                    if work_w >= 420.0
+                        && work_h >= 420.0
+                        && (default_w > work_w - 24.0 || default_h > work_h - 44.0)
+                    {
+                        let target_w = default_w.min((work_w - 24.0).max(360.0));
+                        let target_h = default_h.min((work_h - 44.0).max(500.0));
+                        let _ = win.set_size(tauri::LogicalSize::new(target_w, target_h));
+                    }
                     let _ = win.center();
                 }
             }
-            let _ = setup_tray(&handle, Arc::clone(&coord_setup));
+            if setup_tray(&handle, Arc::clone(&coord_setup)).is_ok() {
+                TRAY_AVAILABLE.store(true, Ordering::SeqCst);
+            }
             #[cfg(unix)]
             spawn_unix_shutdown_signal_listener(Arc::clone(&coord_setup), handle.clone());
             let c = Arc::clone(&coord_setup);

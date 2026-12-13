@@ -59,7 +59,11 @@ pub struct Coordinator {
 
 impl Coordinator {
     pub fn new() -> Arc<Self> {
-        let base_appdata = dirs::config_dir()
+        let base_appdata = std::env::var("GEOSHIELD_USER_CONFIG_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(dirs::config_dir)
             .unwrap_or_else(|| PathBuf::from("."))
             .join("GeoShield")
             .join("GeoShieldData");
@@ -1927,7 +1931,13 @@ impl Coordinator {
         );
         let safe_report = redact_user_paths(&raw_report);
 
-        let export_dir = dirs::desktop_dir().unwrap_or_else(|| self.data_dir.clone());
+        let export_dir = std::env::var("GEOSHIELD_USER_DESKTOP")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.exists())
+            .or_else(dirs::desktop_dir)
+            .unwrap_or_else(|| self.data_dir.clone());
         let filename = format!(
             "GeoShield-Diagnostics-{}.txt",
             chrono::Utc::now().format("%Y%m%d-%H%M%S")
