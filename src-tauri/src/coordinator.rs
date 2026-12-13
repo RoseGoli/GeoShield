@@ -628,44 +628,7 @@ impl Coordinator {
             let mut st = self.state.lock().await;
             st.vpn_status = vpn.clone();
             st.last_vpn_connected = vpn.connected;
-            if vpn.connected {
-            self.add_log(
-                LogSeverity::Info,
-                "VPN",
-                format!(
-                    "Detected VPN adapter \"{}\" ({}) | IPv4={} | {} total adapter(s).",
-                    vpn.adapter_name.as_deref().unwrap_or("unknown"),
-                    vpn.adapter_description.as_deref().unwrap_or("—"),
-                    vpn.vpn_ipv4.as_deref().unwrap_or("none"),
-                    vpn.all_adapters.len()
-                ),
-            )
-            .await;
-        } else {
-            let names: Vec<String> = vpn
-                .all_adapters
-                .iter()
-                .map(|a| format!("{} ({})", a.name, a.description))
-                .collect();
-            let proxy = detect_system_proxy_summary();
-            self.add_log(
-                LogSeverity::Warn,
-                "VPN",
-                format!(
-                    "No VPN tunnel matched across {} adapter(s): [{}] | SystemProxy: {}",
-                    vpn.all_adapters.len(),
-                    if names.is_empty() {
-                        "none".to_string()
-                    } else {
-                        names.join("; ")
-                    },
-                    proxy
-                ),
-            )
-            .await;
-        }
-
-        if let Some(ref g) = geo {
+            if let Some(ref g) = geo {
                 let ip_changed = st.last_vpn_ip.as_deref() != Some(g.ip.as_str());
                 st.last_vpn_ip = Some(g.ip.clone());
                 st.geo_ip = Some(g.clone());
@@ -1988,4 +1951,22 @@ fn load_settings_file(path: &PathBuf) -> AppSettings {
 fn load_snapshot_file(path: &PathBuf) -> Option<SystemStateSnapshot> {
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str::<SystemStateSnapshot>(&raw).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refresh_all_never_deadlocks() {
+        let coord = Coordinator::new();
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            coord.refresh_all(false),
+        )
+        .await;
+        assert!(res.is_ok(), "Coordinator::refresh_all deadlocked!");
+        let state = coord.build_dashboard_state().await;
+        assert!(!state.is_busy, "is_busy should be false after refresh_all");
+    }
 }
