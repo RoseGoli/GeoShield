@@ -153,7 +153,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout repository
@@ -213,7 +213,7 @@ jobs:
 
   publish-release:
     needs: [build-windows, build-linux, build-macos]
-    if: startsWith(github.ref, 'refs/tags/v') && !failure() && !cancelled()
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download Windows artifacts
