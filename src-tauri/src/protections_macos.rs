@@ -1,6 +1,10 @@
 use crate::models::{ActionResult, ActiveLocationTarget, SystemStateSnapshot, VpnStatus};
 use crate::win_utils::{run_exe, run_exe_sync};
+use futures_util::future::join_all;
 use std::path::{Path, PathBuf};
+use tokio::sync::Mutex;
+
+static PF_RELOAD_LOCK: Mutex<()> = Mutex::const_new(());
 
 const CHROMIUM_MACOS_DOMAINS: &[(&str, &str)] = &[
     ("/Library/Preferences/com.google.Chrome", "/Applications/Google Chrome.app"),
@@ -207,6 +211,7 @@ fn assemble_pf_anchor_rules() -> String {
 }
 
 async fn reload_pf_anchor() -> bool {
+    let _guard = PF_RELOAD_LOCK.lock().await;
     let rules = assemble_pf_anchor_rules();
     if rules.trim().is_empty() {
         let _ = run_exe("pfctl", &["-a", PF_ANCHOR, "-F", "all"], 3000).await;
@@ -353,16 +358,19 @@ pub async fn enable_webrtc_protection(
         "default_public_interface_only"
     };
 
-    for (domain, app_path) in CHROMIUM_MACOS_DOMAINS {
-        if *domain == "/Library/Preferences/com.google.Chrome" || Path::new(app_path).exists() {
-            let _ = run_exe(
+    let webrtc_futs = CHROMIUM_MACOS_DOMAINS
+        .iter()
+        .filter(|(domain, app_path)| {
+            *domain == "/Library/Preferences/com.google.Chrome" || Path::new(app_path).exists()
+        })
+        .map(|(domain, _)| {
+            run_exe(
                 "defaults",
                 &["write", domain, "WebRtcIPHandling", "-string", policy_val],
                 2500,
             )
-            .await;
-        }
-    }
+        });
+    let _ = join_all(webrtc_futs).await;
 
     // Firefox managed policy (only if Firefox.app is installed; never clobber third-party policies)
     if Path::new(FIREFOX_APP_DIR).exists() {
@@ -446,8 +454,10 @@ pub fn is_smart_multihomed_disabled() -> bool {
 }
 
 async fn flush_macos_dns_cache() {
-    let _ = run_exe("dscacheutil", &["-flushcache"], 2000).await;
-    let _ = run_exe("killall", &["-HUP", "mDNSResponder"], 2000).await;
+    let _ = tokio::join!(
+        run_exe("dscacheutil", &["-flushcache"], 2000),
+        run_exe("killall", &["-HUP", "mDNSResponder"], 2000),
+    );
 }
 
 pub async fn enable_dns_ip_protection(
@@ -465,8 +475,12 @@ pub async fn enable_dns_ip_protection(
     // Enforce ECS-free encrypted DoH (Cloudflare IP literals 1.1.1.1 / 1.0.0.1) in macOS Chromium
     // browsers using "automatic" mode (DoH-first with graceful VPN DNS fallback — never hard-bricks!).
     if vpn_status.connected {
-        for (domain, app_path) in CHROMIUM_MACOS_DOMAINS {
-            if *domain == "/Library/Preferences/com.google.Chrome" || Path::new(app_path).exists() {
+        let doh_futs = CHROMIUM_MACOS_DOMAINS
+            .iter()
+            .filter(|(domain, app_path)| {
+                *domain == "/Library/Preferences/com.google.Chrome" || Path::new(app_path).exists()
+            })
+            .map(|(domain, _)| async move {
                 let _ = run_exe(
                     "defaults",
                     &["write", domain, "BuiltInDnsClientEnabled", "-bool", "true"],
@@ -491,8 +505,8 @@ pub async fn enable_dns_ip_protection(
                     2500,
                 )
                 .await;
-            }
-        }
+            });
+        let _ = join_all(doh_futs).await;
     } else {
         restore_browser_doh_policies(snapshot);
     }
