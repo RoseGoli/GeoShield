@@ -81,11 +81,11 @@ Turn on one switch and GeoShield aligns your OS with your active VPN exit:
 <a id="download"></a>
 ## Download & Install
 
-Grab the **[latest release (v2.9.0)](https://github.com/RoseGoli/GeoShield/releases/latest)**:
+Grab the **[latest release (v2.9.1)](https://github.com/RoseGoli/GeoShield/releases/latest)**:
 
 ### Windows (x64)
 - **[GeoShield-Portable.exe](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Standalone executable (~5.4 MB), no install needed
-- **[GeoShield-Setup-2.9.0.exe](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.9.0.exe)** — Installer (~4.0 MB) with Start Menu & Desktop shortcuts
+- **[GeoShield-Setup-2.9.1.exe](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.9.1.exe)** — Installer (~4.0 MB) with Start Menu & Desktop shortcuts
 
 ### Linux (x86_64)
 - **[GeoShield-Linux-x86_64.AppImage](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-x86_64.AppImage)**
@@ -93,9 +93,9 @@ Grab the **[latest release (v2.9.0)](https://github.com/RoseGoli/GeoShield/relea
   chmod +x GeoShield-Linux-x86_64.AppImage
   ./GeoShield-Linux-x86_64.AppImage
   ```
-- **[GeoShield-Linux-2.9.0-amd64.deb](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.9.0-amd64.deb)** (~3.0 MB)
+- **[GeoShield-Linux-2.9.1-amd64.deb](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.9.1-amd64.deb)** (~3.0 MB)
   ```bash
-  sudo apt install ./GeoShield-Linux-2.9.0-amd64.deb
+  sudo apt install ./GeoShield-Linux-2.9.1-amd64.deb
   ```
 Click **Run as Admin** inside the app to elevate via Polkit (`pkexec`), or launch with `sudo`.
 
