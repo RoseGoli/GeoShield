@@ -45,7 +45,7 @@
 <a id="overview"></a>
 ## 🧭 Overview
 
-**GeoShield** brings enterprise-grade privacy and anti-leak protection directly to your **Windows & Linux operating system**—going far beyond browser extensions. Built natively on **Tauri v2 (Rust + WebView2 / WebKitGTK)**, GeoShield ships as a **~5.5 MB** portable binary (**~33 MB RAM**) with sub-second startup and zero Electron bloat.
+**GeoShield** brings enterprise-grade privacy and anti-leak protection directly to your **Windows, Linux & macOS operating system**—going far beyond browser extensions. Built natively on **Tauri v2 (Rust + WebView2 / WebKitGTK / WKWebView)**, GeoShield ships as a **~5.4 MB** Windows portable binary (**~3 MB** Linux `.deb`, **~6.7 MB** macOS Universal `.dmg`, **~33 MB RAM**) with sub-second startup and zero Electron bloat.
 
 Flip one master power switch: GeoShield detects your active VPN exit IP, aligns your OS timezone and country/locale across **600 IANA zones & 249 countries**, enforces **Zero-ECS encrypted DNS-over-HTTPS**, locks down hardware location sensors and WebRTC (including local LAN IP scrubbing), and arms a **Wi-Fi-safe universal VPN Kill Switch** that stops leaks the instant your VPN drops—without ever locking out Wi-Fi, DHCP, or VPN reconnects.
 
@@ -56,15 +56,15 @@ Flip one master power switch: GeoShield detects your active VPN exit IP, aligns 
 
 | Module | What GeoShield Does |
 | :--- | :--- |
-| ⚡ **Native Tauri v2 + Rust** | **~5.5 MB** Windows portable `.exe` (**~4.1 MB** NSIS installer), **~3 MB** Linux `.deb`, and universal `.AppImage`. Direct Win32 Registry (`winreg`) & Linux `nftables`/`timedatectl` calls with **~33 MB RAM** and Per-Monitor DPI scaling. |
+| ⚡ **Native Tauri v2 + Rust** | **~5.4 MB** Windows portable `.exe` (**~4.0 MB** NSIS installer), **~3.0 MB** Linux `.deb`, universal `.AppImage`, and **~6.7 MB** macOS Universal `.dmg` (Apple Silicon + Intel). Direct Win32 Registry (`winreg`), Linux `nftables`/`timedatectl`, and macOS `pf`/`systemsetup` calls with **~33 MB RAM** and Per-Monitor DPI scaling. |
 | 🌍 **Worldwide Geo & Timezone Sync** | Multi-provider GeoIP failover (`ipwho.is` → `ip.realix.pro` → `ipapi.co` → `ip-api.com` → `freeipapi.com`). Maps all **600 Unicode CLDR + IANA** timezones across **144 Windows zones** with region-isolated fallback (no cross-continent drift even on stripped Windows), updates **GeoID & BCP-47 Locale for 249 ISO countries**, and ships **59 global VPN hub presets**. |
-| 🔒 **Zero-ECS DNS & IPv6 Shield** | Enforces ECS-free encrypted DNS-over-HTTPS (**Cloudflare `1.1.1.1` + Quad9 `9.9.9.9`**) via browser Enterprise Policies (`BuiltInDnsClientEnabled`, `DnsOverHttpsMode = secure`, Firefox strict TRR) + Windows 11 `EnableAutoDoh`, preventing ISP UDP-53 hijackers & Google DNS from broadcasting your real subnet via **EDNS Client Subnet (ECS)**. Uses browser-scoped physical-NIC port `53` blocking so TUN VPNs & Telegram never starve, and blocks IPv6 (`2000::/3`) on IPv4-only VPNs. |
-| 📡 **WebRTC & Location Sensor Lockdown** | Enforces OS-level browser policies (`WebRtcIPHandling`) across **Chrome, Edge, Brave, Vivaldi, Opera, and Firefox**, locks all Windows hardware Location Consent & `LocationAndSensors` layers (including `NonPackaged` Win32 apps & Firefox Windows Location), blocks STUN UDP/TCP via firewall, and includes a built-in native Rust **RFC 5389 UDP STUN leak probe**. |
-| 🛑 **Wi-Fi-Safe Universal VPN Kill Switch** | Works with **every VPN client** (WireGuard, OpenVPN, V2Ray/v2RayTun, Sing-Box, Throne, Clash, Hiddify, Nekoray, Proton, Mullvad, Nord, Windscribe, Tailscale, WARP, IKEv2/PPP/TUN). Uses 2-step confirmation debounce and atomic rules (**never** modifies Windows global `DefaultOutboundAction`), so Wi-Fi, DHCP, LAN, and VPN reconnection always stay healthy. |
-| ♻️ **Guaranteed Restore (Quit / Crash / Shutdown)** | Synchronously restores original timezone, GeoID, locale, DNS/DoH policies, browser policies, and removes all `GeoShield_*` firewall rules / `nftables` tables on app quit, `SIGTERM`/`SIGINT`, or Windows shutdown/logoff (`SetConsoleCtrlHandler`), backed by a crash-safe `RunOnce` boot recovery script for sudden power loss. |
+| 🔒 **Zero-ECS DNS & IPv6 Shield** | Enforces ECS-free encrypted DNS-over-HTTPS (**Cloudflare `1.1.1.1` / `1.0.0.1`**) via browser Enterprise Policies (`BuiltInDnsClientEnabled`, `DnsOverHttpsMode = automatic`, Firefox `TRR mode 2`) + Windows 11 `EnableAutoDoh`, preventing ISP UDP-53 hijackers & Google DNS from broadcasting your real subnet via **EDNS Client Subnet (ECS)** while never breaking normal OS domain resolution. Uses browser-scoped physical-NIC port `53` blocking on Windows (preserving normal OS DNS on Linux & macOS) and blocks IPv6 (`2000::/3`) on IPv4-only VPNs. |
+| 📡 **WebRTC & Location Sensor Lockdown** | Enforces OS-level browser policies (`WebRtcIPHandling`) across **Chrome, Edge, Brave, Vivaldi, Opera, and Firefox**, locks all Windows hardware Location Consent & `LocationAndSensors` layers (including `NonPackaged` Win32 apps & Firefox Windows Location), blocks STUN UDP/TCP via firewall (`netsh` / `nftables` / `pf`), and includes a built-in native Rust **RFC 5389 UDP STUN leak probe**. |
+| 🛑 **Wi-Fi-Safe Universal VPN Kill Switch** | Works with **every VPN client** (WireGuard, OpenVPN, V2Ray/v2RayTun, Sing-Box, Throne, Clash, Hiddify, Nekoray, Proton, Mullvad, Nord, Windscribe, Tailscale, WARP, IKEv2/PPP/TUN). Uses 2-step confirmation debounce and atomic rules (**never** modifies Windows global `DefaultOutboundAction` or `/etc/pf.conf`), so Wi-Fi, DHCP, LAN, and VPN reconnection always stay healthy. |
+| ♻️ **Guaranteed Restore (Quit / Crash / Shutdown)** | Synchronously restores original timezone, GeoID, locale, DNS/DoH policies, browser policies, and removes all `GeoShield_*` firewall rules / `nftables` tables / macOS `pf` `com.geoshield` anchor on app quit, `SIGTERM`/`SIGINT`, or Windows shutdown/logoff (`SetConsoleCtrlHandler`), backed by crash-safe boot recovery scripts. |
 | 🧩 **Full-Parity Browser Companion (MV3)** | Bundled Manifest V3 extension (`browser-companion/`) running in `world: "MAIN"` at `document_start` over localhost (`127.0.0.1:47821`): spoofs `navigator.geolocation` + `permissions.query`, ICU-consistent `Intl.DateTimeFormat` + `Date.prototype` + `document.lastModified`, `navigator.language(s)` + MV3 `Accept-Language` HTTP header, strips public & local LAN IPs (`10.x`, `172.16-31.x`, `192.168.x`) from `RTCPeerConnection` SDP & `getStats()`, and masks `Function.prototype.toString`. |
-| 🎛️ **Custom Profiles & Tray Control** | Ships with **Max Privacy** (default) and **Balanced** profiles, plus full create/edit/delete/reorder support and instant switching from the dashboard or system tray. |
-| 🔄 **Atomic In-Place Auto-Updater** | Checks GitHub Releases directly inside the app, verifies binary headers (`MZ` on Windows, `ELF` on Linux AppImage), atomically swaps the binary in-place (zero uninstall/reinstall; auto-syncs Windows `DisplayVersion`), and relaunches cleanly. |
+| 🎛️ **Custom Profiles & Tray Control** | Ships with **Max Privacy** (default) and **Balanced** profiles, plus full create/edit/delete/reorder support and instant switching from the dashboard or system tray / macOS menu bar. |
+| 🔄 **Atomic In-Place Auto-Updater** | Checks GitHub Releases directly inside the app, validates binary headers (`MZ` on Windows, `ELF` on Linux AppImage, non-HTML DMG on macOS), atomically swaps Windows/Linux binaries in-place (or opens the macOS `.dmg`), and relaunches cleanly. |
 | 🩺 **Bounded Logger & Diagnostic Export** | Lightweight rotating log files (capped at **512 KB** total, auto-pruned after 7 days) + one-click privacy-safe **Export Diagnostic Report** in Settings for fast troubleshooting. |
 
 ---
@@ -142,7 +142,7 @@ For complete browser-level parity (Geolocation coordinates, ICU Timezone, `Accep
 1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions` / `vivaldi://extensions`).
 2. Enable **Developer mode** (top-right).
 3. Click **Load unpacked** and select the `browser-companion/` folder (or click **Open Extension Folder** in GeoShield → **Settings**).
-4. After enabling Shield for the first time, **restart your browser once** (or open `chrome://policy` → **Reload policies**) so Chromium/Firefox picks up the `DnsOverHttpsMode = secure` & WebRTC Enterprise Policies immediately.
+4. After enabling Shield for the first time, **restart your browser once** (or open `chrome://policy` → **Reload policies**) so Chromium/Firefox picks up the `DnsOverHttpsMode = automatic` & WebRTC Enterprise Policies immediately.
 
 ---
 
@@ -168,26 +168,28 @@ GeoShield/
 │   │   ├── coordinator.rs         # Async state store, VPN watcher, leak audit & profiles
 │   │   ├── protections.rs         # Windows TZ, Location, DoH/ECS, WebRTC, IPv6 & Kill Switch
 │   │   ├── protections_linux.rs   # Linux timedatectl, nftables, DoH/WebRTC policies & Kill Switch
+│   │   ├── protections_macos.rs   # macOS systemsetup, pf anchor, DoH/WebRTC policies & Kill Switch
 │   │   ├── geo_data.rs            # 600 CLDR/IANA zones, 144 Windows TZ & 249 ISO countries
-│   │   ├── timezone.rs            # Region-isolated TZ resolver & Windows/Linux TZ switcher
+│   │   ├── timezone.rs            # Region-isolated TZ resolver & Windows/Linux/macOS TZ switcher
 │   │   ├── presets.rs             # 59 global VPN hub location presets
-│   │   ├── vpn_detector.rs        # Universal Windows & Linux VPN tunnel/interface detector
+│   │   ├── vpn_detector.rs        # Universal Windows, Linux & macOS VPN tunnel/interface detector
 │   │   ├── geoip.rs               # Multi-provider GeoIP failover & IPv6 leak probe
 │   │   ├── stun.rs                # Native RFC 5389 UDP STUN leak client
-│   │   ├── recovery.rs            # Synchronous shutdown restore & RunOnce crash recovery
-│   │   ├── updater.rs             # GitHub Releases check & atomic in-place binary swap
+│   │   ├── recovery.rs            # Synchronous shutdown restore & crash recovery scripts
+│   │   ├── updater.rs             # GitHub Releases check & atomic in-place binary swap / DMG
 │   │   ├── logger.rs              # Bounded 512 KB rotating logger & diagnostic exporter
-│   │   ├── bridge.rs              # Localhost 127.0.0.1:47821 extension bridge
-│   │   ├── win_utils.rs           # Win32 Registry/UAC/Mutex & Linux pkexec elevation
+│   │   ├── bridge.rs              # Localhost 127.0.0.1:47821 extension bridge (CORS & timeout guarded)
+│   │   ├── win_utils.rs           # Win32 Registry/UAC/Mutex, Linux pkexec & macOS osascript elevation
 │   │   └── models.rs              # Shared camelCase IPC data models
+│   ├── icons/                     # Full desktop icon set (32–512px PNG, ICO, macOS ICNS)
 │   ├── build.rs                   # Embeds requireAdministrator + PerMonitorV2 manifest
-│   └── tauri.conf.json            # Tauri v2 window, CSP & NSIS/Deb/AppImage bundle config
+│   └── tauri.conf.json            # Tauri v2 window, CSP & NSIS/Deb/AppImage/DMG bundle config
 ├── src/
 │   ├── renderer/                  # Matte-dark WebView UI (HTML, CSS, TS + tauri-bridge.js)
 │   └── shared/types.ts            # Frontend TypeScript interfaces
 ├── browser-companion/             # Manifest V3 Chrome/Edge/Brave/Vivaldi/Opera extension
 ├── docs/                          # Multilingual guides (RU, FA, AR) & screenshots
-└── .github/workflows/             # Automated Windows x64 + Linux x86_64 CI/CD pipeline
+└── .github/workflows/             # Automated Windows x64 + Linux x86_64 + macOS Universal CI/CD
 ```
 
 ---
@@ -196,12 +198,12 @@ GeoShield/
 ## 🛠️ Building from Source
 
 ### Prerequisites
-- **Windows:** Windows 10/11 (x64) with WebView2 Runtime, Rust stable (`rustup`), Visual Studio C++ Build Tools, Node.js 20+
-- **Linux (Debian/Ubuntu):** Rust stable, Node.js 20+, and GTK/WebKit dev headers:
+- **Windows:** Windows 10/11 (x64) with WebView2 Runtime, Rust stable (`rustup`), Visual Studio C++ Build Tools, Node.js 22+
+- **Linux (Debian/Ubuntu):** Rust stable, Node.js 22+, and GTK/WebKit dev headers:
   ```bash
-  sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-  # On Ubuntu 22.04+ / Debian 12+, prefer libayatana-appindicator3-dev instead of libappindicator3-dev
+  sudo apt install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
   ```
+- **macOS (12+):** Xcode Command Line Tools (`xcode-select --install`), Rust stable (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`), Node.js 22+
 
 ### Development & Verification
 ```bash
@@ -216,17 +218,19 @@ npm run dev
 
 ### Build Production Binaries
 ```bash
-npm run build
+npm run build         # Windows (.exe + NSIS)
+npm run build:linux   # Linux (.deb + .AppImage)
+npm run build:macos   # macOS Universal (.dmg for Apple Silicon + Intel)
 ```
-Outputs are generated in `src-tauri/target/release/` (Windows `.exe` / NSIS installer, Linux `.deb` / `.AppImage`). Every `v*` git tag push automatically builds and publishes all 4 Windows & Linux artifacts via [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml).
+Outputs are generated in `src-tauri/target/release/` (or `target/universal-apple-darwin/release/` on macOS). Every `v*` git tag push automatically builds and publishes all 5 Windows, Linux & macOS artifacts via [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml).
 
 ---
 
 <a id="security"></a>
 ## 🔐 Security & Privacy Notes
 
-- **Zero Telemetry & Local-Only Storage:** GeoShield collects zero analytics or tracking data. All profiles, logs, and original system snapshots remain strictly local (`%APPDATA%\GeoShield\GeoShieldData` on Windows, `~/.config/GeoShield` on Linux).
-- **Crash-Safe Network Recovery:** GeoShield **never** alters Windows Firewall's global `DefaultOutboundAction`. Even after sudden power loss, the armed `RunOnce` script sweeps all `GeoShield_*` rules and restores original settings on next boot.
+- **Zero Telemetry & Local-Only Storage:** GeoShield collects zero analytics or tracking data. All profiles, logs, and original system snapshots remain strictly local (`%APPDATA%\GeoShield\GeoShieldData` on Windows, `~/.config/GeoShield` on Linux, `~/Library/Application Support/GeoShield` on macOS).
+- **Crash-Safe Network Recovery:** GeoShield **never** alters Windows Firewall's global `DefaultOutboundAction` or edits macOS `/etc/pf.conf` on disk. Even after sudden power loss, armed recovery scripts sweep all `GeoShield_*` / `nftables` / `pf` anchor rules and restore original settings cleanly.
 - **Why Different Sites May Show Different Exit IPs:** GeoShield protects DNS/ECS, WebRTC, IPv6, Timezone, and Geolocation, while your actual exit IP and Datacenter/Residential classification are determined by your VPN server and its routing rules. For AI platforms (such as Claude), routing all traffic through a single clean fixed VPN endpoint is recommended.
 
 ---
