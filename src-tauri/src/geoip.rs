@@ -51,12 +51,15 @@ async fn fetch_json(client: &reqwest::Client, url: &str) -> Option<Value> {
 }
 
 pub async fn detect_public_ipv6() -> Option<String> {
-    let client = make_client(2500)?;
-    for url in [
+    let client = make_client(1200)?;
+    let urls = [
         "https://api6.ipify.org?format=json",
         "https://v6.ident.me/.json",
-    ] {
-        if let Some(v) = fetch_json(&client, url).await {
+    ];
+    let futs = urls.into_iter().map(|url| {
+        let c = client.clone();
+        Box::pin(async move {
+            let v = fetch_json(&c, url).await.ok_or(())?;
             let candidate = v
                 .get("ip")
                 .or_else(|| v.get("address"))
@@ -64,11 +67,13 @@ pub async fn detect_public_ipv6() -> Option<String> {
                 .unwrap_or("")
                 .trim();
             if candidate.contains(':') {
-                return Some(candidate.to_string());
+                Ok(candidate.to_string())
+            } else {
+                Err(())
             }
-        }
-    }
-    None
+        })
+    });
+    futures_util::future::select_ok(futs).await.ok().map(|(ip, _)| ip)
 }
 
 fn parse_ipwho(d: &Value) -> Option<GeoLocationInfo> {
@@ -250,19 +255,38 @@ pub async fn fetch_current_geo_ip() -> Option<GeoLocationInfo> {
     if let Some(info) = fetch_current_geo_ip_once().await {
         return Some(info);
     }
-    // Retry once after 1.2s in case the VPN tunnel just finished switching routes
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // Brief retry in case the VPN tunnel just finished switching routes
+    tokio::time::sleep(Duration::from_millis(600)).await;
     fetch_current_geo_ip_once().await
 }
 
+type GeoParser = fn(&Value) -> Option<GeoLocationInfo>;
+
+async fn race_geoip_batch(
+    client: &reqwest::Client,
+    providers: &[(&'static str, GeoParser)],
+) -> Option<GeoLocationInfo> {
+    let futs = providers.iter().map(|&(url, parser)| {
+        let c = client.clone();
+        Box::pin(async move {
+            let raw = fetch_json(&c, url).await.ok_or(())?;
+            parser(&raw).ok_or(())
+        })
+    });
+    futures_util::future::select_ok(futs).await.ok().map(|(info, _)| info)
+}
+
 async fn fetch_current_geo_ip_once() -> Option<GeoLocationInfo> {
-    let client = make_ipv4_client(4500)?;
+    let client = make_ipv4_client(2500)?;
     let ipv6_handle = tokio::spawn(detect_public_ipv6());
 
-    type Parser = fn(&Value) -> Option<GeoLocationInfo>;
-    let providers: &[(&str, Parser)] = &[
+    // Wave 1: race the two fastest primary GeoIP providers concurrently
+    let primary: &[(&'static str, GeoParser)] = &[
         ("https://ipwho.is/", parse_ipwho),
         ("https://ip.realix.pro/api/ip", parse_realix),
+    ];
+    // Wave 2: fallback providers raced concurrently only if both primaries fail
+    let fallback: &[(&'static str, GeoParser)] = &[
         ("https://ipapi.co/json/", parse_ipapi),
         (
             "http://ip-api.com/json/?fields=status,message,country,countryCode,regionName,city,lat,lon,timezone,offset,isp,org,as,query",
@@ -271,16 +295,22 @@ async fn fetch_current_geo_ip_once() -> Option<GeoLocationInfo> {
         ("https://freeipapi.com/api/json", parse_freeipapi),
     ];
 
-    for (url, parser) in providers {
-        if let Some(raw) = fetch_json(&client, url).await {
-            if let Some(mut info) = parser(&raw) {
-                info.ipv6 = ipv6_handle.await.ok().flatten();
-                return Some(info);
-            }
-        }
+    let info_opt = match race_geoip_batch(&client, primary).await {
+        Some(info) => Some(info),
+        None => race_geoip_batch(&client, fallback).await,
+    };
+
+    if let Some(mut info) = info_opt {
+        // Never stall GeoIP detection waiting on IPv6 timeout on IPv4-only VPNs
+        info.ipv6 = tokio::time::timeout(Duration::from_millis(700), ipv6_handle)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .flatten();
+        return Some(info);
     }
 
-    let _ = ipv6_handle.await;
+    ipv6_handle.abort();
     None
 }
 

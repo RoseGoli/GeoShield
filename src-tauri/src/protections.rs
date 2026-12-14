@@ -413,20 +413,23 @@ pub async fn enable_webrtc_protection(
     ActionResult::ok(format!("WebRTC protection enabled ({}).", policy_val))
 }
 
-/// Wildcard-sweeps any Windows Firewall rules matching `<prefix>*` (even orphaned ones that
-/// drifted out of `snapshot.created_firewall_rules`). NEVER touches non-GeoShield rules or
-/// `DefaultOutboundAction`.
-pub async fn sweep_firewall_rules_by_prefix(prefix: &str) {
-    if !prefix.starts_with("GeoShield_")
-        || !prefix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+/// Wildcard-sweeps any Windows Firewall rules matching `<prefix>*` in a single PowerShell call
+/// (used only when orphaned rules may exist, e.g. Kill Switch engage/disengage).
+pub async fn sweep_firewall_rules_by_prefixes(prefixes: &[&str]) {
+    let valid: Vec<String> = prefixes
+        .iter()
+        .filter(|p| {
+            p.starts_with("GeoShield_")
+                && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(|p| format!("'{}*'", p))
+        .collect();
+    if valid.is_empty() {
         return;
     }
     let cmd = format!(
-        "$ErrorActionPreference='SilentlyContinue'; Remove-NetFirewallRule -DisplayName '{}*' -ErrorAction SilentlyContinue",
-        prefix
+        "$ErrorActionPreference='SilentlyContinue'; Remove-NetFirewallRule -DisplayName @({}) -ErrorAction SilentlyContinue",
+        valid.join(",")
     );
     let _ = run_exe(
         "powershell.exe",
@@ -458,7 +461,6 @@ pub async fn disable_and_restore_webrtc(snapshot: &mut SystemStateSnapshot, is_a
         }
     }
     remove_firewall_rules_matching(snapshot, |r| r.starts_with(WEBRTC_RULE_PREFIX)).await;
-    sweep_firewall_rules_by_prefix(WEBRTC_RULE_PREFIX).await;
 }
 
 // ============================================================================
@@ -533,8 +535,6 @@ pub async fn enable_dns_ip_protection(
         r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
     })
     .await;
-    // Also sweep any stale physical-IP DNS rules left behind after Wi-Fi DHCP IP renewal!
-    sweep_firewall_rules_by_prefix(DNS_RULE_PREFIX).await;
 
     let mut rules: Vec<(String, Vec<String>)> = Vec::new();
     // Scope physical-NIC port 53 blocking strictly to web browsers (NOT blanket system-wide!)
@@ -644,14 +644,9 @@ pub async fn disable_and_restore_dns_ip(snapshot: &mut SystemStateSnapshot, is_a
     }
     restore_browser_doh_policies(snapshot);
     tokio::join!(
-        async {
-            remove_firewall_rules_matching(snapshot, |r| {
-                r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
-            })
-            .await;
-            sweep_firewall_rules_by_prefix(DNS_RULE_PREFIX).await;
-            sweep_firewall_rules_by_prefix("GeoShield_IPv6_").await;
-        },
+        remove_firewall_rules_matching(snapshot, |r| {
+            r.starts_with(DNS_RULE_PREFIX) || r == IPV6_RULE_NAME
+        }),
         run_exe("ipconfig.exe", &["/flushdns"], 3000)
     );
 }
@@ -731,11 +726,7 @@ pub async fn engage_kill_switch(
             || r == IPV6_RULE_NAME
     })
     .await;
-    tokio::join!(
-        sweep_firewall_rules_by_prefix(KS_RULE_PREFIX),
-        sweep_firewall_rules_by_prefix(DNS_RULE_PREFIX),
-        sweep_firewall_rules_by_prefix("GeoShield_IPv6_"),
-    );
+    sweep_firewall_rules_by_prefixes(&[KS_RULE_PREFIX, DNS_RULE_PREFIX, "GeoShield_IPv6_"]).await;
 
     let browsers = discover_installed_browsers();
     let mut rules: Vec<(String, Vec<String>)> = Vec::new();
@@ -816,11 +807,10 @@ pub async fn disengage_kill_switch(snapshot: &mut SystemStateSnapshot, is_admin:
     if !is_admin {
         return;
     }
-    // Always remove tracked KS rules AND wildcard-sweep Windows Firewall for any orphaned
-    // GeoShield_KS_* browser block rules, then flush DNS so browsers & apps reconnect immediately!
+    // Remove tracked KS rules, wildcard-sweep any orphaned KS rules in one call, and flush DNS!
     remove_firewall_rules_matching(snapshot, |r| r.starts_with(KS_RULE_PREFIX)).await;
     tokio::join!(
-        sweep_firewall_rules_by_prefix(KS_RULE_PREFIX),
+        sweep_firewall_rules_by_prefixes(&[KS_RULE_PREFIX]),
         run_exe("ipconfig.exe", &["/flushdns"], 3000),
     );
 }

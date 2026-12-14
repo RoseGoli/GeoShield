@@ -1118,29 +1118,39 @@ impl Coordinator {
 
     pub async fn restore_all_original_settings(&self) -> ActionResult {
         let _ops = self.ops_lock.lock().await;
-        let (snap_opt, is_admin) = {
+        let (snap_opt, is_admin, had_ks) = {
             let mut st = self.state.lock().await;
+            let ks_was_on = st.kill_switch_engaged;
             st.waiting_for_vpn = false;
             st.kill_switch_engaged = false;
             st.kill_switch_reason = None;
             st.active_target = None;
-            (st.snapshot.clone(), st.is_admin)
+            (st.snapshot.clone(), st.is_admin, ks_was_on)
         };
 
         if let Some(mut snap) = snap_opt {
             // Restore native Registry entries instantly (< 1 ms)
             protections::restore_location_spoof(&snap, is_admin);
 
-            // Restore Timezone, WebRTC, DNS/IPv6, and Kill Switch concurrently
+            // Restore Timezone, WebRTC, DNS/IPv6 (and Kill Switch only if active/present) concurrently
             let mut webrtc_snap = snap.clone();
             let mut dns_snap = snap.clone();
             let mut ks_snap = snap.clone();
+            let needs_ks_cleanup = had_ks
+                || snap
+                    .created_firewall_rules
+                    .iter()
+                    .any(|r| r.starts_with("GeoShield_KS_"));
 
             tokio::join!(
                 protections::restore_timezone_and_locale(&snap, is_admin),
                 protections::disable_and_restore_webrtc(&mut webrtc_snap, is_admin),
                 protections::disable_and_restore_dns_ip(&mut dns_snap, is_admin),
-                protections::disengage_kill_switch(&mut ks_snap, is_admin),
+                async {
+                    if needs_ks_cleanup {
+                        protections::disengage_kill_switch(&mut ks_snap, is_admin).await;
+                    }
+                },
             );
 
             snap.created_firewall_rules.clear();
