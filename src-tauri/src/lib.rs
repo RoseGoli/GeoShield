@@ -345,11 +345,6 @@ fn setup_tray(app: &AppHandle, coord: Arc<Coordinator>) -> tauri::Result<()> {
     if let Some(icon) = load_app_icon(app) {
         builder = builder.icon(icon);
     }
-    #[cfg(target_os = "macos")]
-    {
-        // Render full-color GeoShield emblem in the macOS menu bar instead of monochrome mask
-        builder = builder.icon_as_template(false);
-    }
 
     let coord_menu = Arc::clone(&coord);
     builder
