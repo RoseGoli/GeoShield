@@ -2,7 +2,7 @@
 <div align="center">
   <img src="assets/icon.png" alt="GeoShield Logo" width="104" height="104" />
   <h1>GeoShield</h1>
-  <p><strong>Ultra-Light Native Windows &amp; Linux Privacy, Geo-Spoofing, Zero-ECS DNS/WebRTC Shield &amp; Universal VPN Kill Switch</strong></p>
+  <p><strong>Ultra-Light Native Windows, Linux &amp; macOS Privacy, Geo-Spoofing, Zero-ECS DNS/WebRTC Shield &amp; Universal VPN Kill Switch</strong></p>
 
   <!-- Badges -->
   <p>
@@ -10,10 +10,10 @@
       <img src="https://img.shields.io/github/v/release/RoseGoli/GeoShield?style=for-the-badge&color=16a34a&label=Release&cacheSeconds=300" alt="Latest Release" />
     </a>
     <a href="https://github.com/RoseGoli/GeoShield/actions/workflows/build-windows.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/RoseGoli/GeoShield/build-windows.yml?style=for-the-badge&label=Windows%20%2B%20Linux%20CI" alt="Windows and Linux Build" />
+      <img src="https://img.shields.io/github/actions/workflow/status/RoseGoli/GeoShield/build-windows.yml?style=for-the-badge&label=Win%20%2B%20Linux%20%2B%20macOS%20CI" alt="Windows, Linux and macOS Build" />
     </a>
     <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-0f766e?style=for-the-badge" alt="Tauri v2 + Rust" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Linux-1f2937?style=for-the-badge" alt="Windows 10/11 and Linux" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-1f2937?style=for-the-badge" alt="Windows, Linux and macOS" />
     <img src="https://img.shields.io/badge/License-MIT-374151?style=for-the-badge" alt="MIT License" />
   </p>
 
@@ -102,11 +102,11 @@ Flip one master power switch: GeoShield detects your active VPN exit IP, aligns 
 <a id="download"></a>
 ## ⬇️ Download & Installation
 
-Open the **[Latest Release (v2.8.2)](https://github.com/RoseGoli/GeoShield/releases/latest)** and pick your platform:
+Open the **[Latest Release (v2.9.0)](https://github.com/RoseGoli/GeoShield/releases/latest)** and pick your platform:
 
 ### 🪟 Windows 10 / 11 (x64)
 - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Single standalone executable (**~5.6 MB**, no installation required, instant in-place updates)
-- **[`GeoShield-Setup-2.8.2.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.2.exe)** — Lightweight NSIS installer (**~4.2 MB**) with Start Menu & Desktop shortcut
+- **[`GeoShield-Setup-2.9.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.9.0.exe)** — Lightweight NSIS installer (**~4.2 MB**) with Start Menu & Desktop shortcut
 
 > 💡 GeoShield embeds `requireAdministrator` on Windows so launching prompts UAC automatically for full OS-level Timezone, Firewall, and Registry protection.
 
@@ -116,12 +116,21 @@ Open the **[Latest Release (v2.8.2)](https://github.com/RoseGoli/GeoShield/relea
   chmod +x GeoShield-Linux-x86_64.AppImage
   ./GeoShield-Linux-x86_64.AppImage
   ```
-- **[`GeoShield-Linux-2.8.2-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.2-amd64.deb)** — Native Debian / Ubuntu / Mint / Pop!_OS package (**~3.0 MB**):
+- **[`GeoShield-Linux-2.9.0-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.9.0-amd64.deb)** — Native Debian / Ubuntu / Mint / Pop!_OS package (**~3.0 MB**):
   ```bash
-  sudo apt install ./GeoShield-Linux-2.8.2-amd64.deb
+  sudo apt install ./GeoShield-Linux-2.9.0-amd64.deb
   ```
 
 > 💡 On Linux, click **Run as Admin** inside GeoShield to elevate cleanly via Polkit (`pkexec`)—or launch directly with `sudo ./GeoShield-Linux-x86_64.AppImage` (GeoShield automatically bridges `DISPLAY`/`XAUTHORITY` for X11/Wayland).
+
+### 🍎 macOS (Apple Silicon & Intel Universal)
+- **[`GeoShield-macOS-Universal.dmg`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-macOS-Universal.dmg)** — Native Universal macOS disk image (macOS 12+, Apple Silicon M1–M4 & Intel x86_64)
+  1. Open `GeoShield-macOS-Universal.dmg` and drag **GeoShield** into **Applications**.
+  2. If macOS Gatekeeper warns on an unsigned build, run once in Terminal:
+     ```bash
+     xattr -cr /Applications/GeoShield.app
+     ```
+  3. Launch GeoShield and click **Run as Admin** to enable full OS-level `pf` firewall, `systemsetup` timezone, and browser policy protections.
 
 ---
 

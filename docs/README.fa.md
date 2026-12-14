@@ -2,7 +2,7 @@
 <div align="center">
   <img src="../assets/icon.png" alt="لوگوی GeoShield" width="104" height="104" />
   <h1>🛡️ GeoShield</h1>
-  <p><strong>سپر حریم خصوصی فوق‌سبک و بومی برای ویندوز و لینوکس: جعل موقعیت جغرافیایی، محافظت کامل در برابر نشت DNS/ECS و WebRTC + کیل‌سوئیچ همگانی VPN</strong></p>
+  <p><strong>سپر حریم خصوصی فوق‌سبک و بومی برای ویندوز، لینوکس و مک: جعل موقعیت جغرافیایی، محافظت کامل در برابر نشت DNS/ECS و WebRTC + کیل‌سوئیچ همگانی VPN</strong></p>
 
   <!-- Badges -->
   <p>
@@ -10,10 +10,10 @@
       <img src="https://img.shields.io/github/v/release/RoseGoli/GeoShield?style=for-the-badge&color=16a34a&label=Release&cacheSeconds=300" alt="آخرین نسخه" />
     </a>
     <a href="https://github.com/RoseGoli/GeoShield/actions/workflows/build-windows.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/RoseGoli/GeoShield/build-windows.yml?style=for-the-badge&label=Windows%20%2B%20Linux%20CI" alt="وضعیت بیلد ویندوز و لینوکس" />
+      <img src="https://img.shields.io/github/actions/workflow/status/RoseGoli/GeoShield/build-windows.yml?style=for-the-badge&label=Win%20%2B%20Linux%20%2B%20macOS%20CI" alt="وضعیت بیلد ویندوز، لینوکس و مک" />
     </a>
     <img src="https://img.shields.io/badge/Stack-Tauri%20v2%20%2B%20Rust-0f766e?style=for-the-badge" alt="Tauri v2 + Rust" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20Linux-1f2937?style=for-the-badge" alt="ویندوز و لینوکس" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-1f2937?style=for-the-badge" alt="ویندوز، لینوکس و مک" />
     <img src="https://img.shields.io/badge/License-MIT-374151?style=for-the-badge" alt="لایسنس MIT" />
   </p>
 
@@ -104,11 +104,11 @@
 <a id="download"></a>
 ## ⬇️ دانلود و نصب
 
-وارد صفحه **[آخرین نسخه (v2.8.2)](https://github.com/RoseGoli/GeoShield/releases/latest)** شوید و فایل مخصوص سیستم‌عامل خود را دانلود کنید:
+وارد صفحه **[آخرین نسخه (v2.9.0)](https://github.com/RoseGoli/GeoShield/releases/latest)** شوید و فایل مخصوص سیستم‌عامل خود را دانلود کنید:
 
 ### 🪟 ویندوز ۱۰ / ۱۱ (۶۴ بیتی)
 - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — فایل پرتابل تک‌فایل (**~۵.۶ مگابایت**، بدون نیاز به نصب، با آپدیت خودکار درون‌برنامه‌ای)
-- **[`GeoShield-Setup-2.8.2.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.2.exe)** — فایل نصب‌کننده سبک (**~۴.۲ مگابایت**) همراه با شورتکات دسکتاپ و منوی استارت
+- **[`GeoShield-Setup-2.9.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.9.0.exe)** — فایل نصب‌کننده سبک (**~۴.۲ مگابایت**) همراه با شورتکات دسکتاپ و منوی استارت
 
 > 💡 نسخه ویندوز به‌صورت پیش‌فرض با دسترسی `requireAdministrator` تنظیم شده تا هنگام اجرا پنجره UAC باز شود و محافظت کامل تایم‌زون، فایروال و رجیستری فعال گردد.
 
@@ -124,17 +124,32 @@ chmod +x GeoShield-Linux-x86_64.AppImage
 
 <div dir="rtl">
 
-- **[`GeoShield-Linux-2.8.2-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.2-amd64.deb)** — بسته رسمی Debian / Ubuntu / Mint / Pop!_OS (**~۳.۰ مگابایت**):
+- **[`GeoShield-Linux-2.9.0-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.9.0-amd64.deb)** — بسته رسمی Debian / Ubuntu / Mint / Pop!_OS (**~۳.۰ مگابایت**):
 
 </div>
 
 ```bash
-sudo apt install ./GeoShield-Linux-2.8.2-amd64.deb
+sudo apt install ./GeoShield-Linux-2.9.0-amd64.deb
 ```
 
 <div dir="rtl">
 
 > 💡 در لینوکس می‌توانید داخل برنامه روی **Run as Admin** کلیک کنید تا با Polkit (`pkexec`) به‌صورت تمیز با دسترسی روت اجرا شود؛ یا مستقیم با `sudo ./GeoShield-Linux-x86_64.AppImage` اجرا کنید (GeoShield متغیرهای `DISPLAY` و `XAUTHORITY` را خودکار تنظیم می‌کند).
+
+### 🍎 مک (Apple Silicon و Intel — نسخه Universal)
+- **[`GeoShield-macOS-Universal.dmg`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-macOS-Universal.dmg)** — ایمیج نصبی بومی macOS 12+ (سازگار با مک‌های M1–M4 و Intel):
+  1. فایل `GeoShield-macOS-Universal.dmg` را باز کنید و **GeoShield** را داخل پوشه **Applications** بکشید.
+  2. در صورت نمایش هشدار Gatekeeper (به دلیل نداشتن امضای Apple Developer)، یک بار این دستور را در Terminal بزنید:
+
+</div>
+
+```bash
+xattr -cr /Applications/GeoShield.app
+```
+
+<div dir="rtl">
+
+  3. برنامه را باز کنید و روی **Run as Admin** بزنید تا فایروال بومی `pf`، تنظیم تایم‌زون `systemsetup` و پالیسی مرورگرها فعال شود.
 
 ---
 

@@ -28,6 +28,7 @@ pub struct ExecOutput {
 pub async fn run_exe(program: &str, args: &[&str], timeout_ms: u64) -> ExecOutput {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args);
+    cmd.kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -447,9 +448,9 @@ pub async fn relaunch_as_admin_async() -> Result<(), String> {
     Err("Timed out waiting for elevated GeoShield window to start.".to_string())
 }
 
-/// Signals to the non-root launcher that the elevated GTK/WebView window is initialized and ready.
-#[cfg(target_os = "linux")]
-pub fn signal_linux_root_ready() {
+/// Signals to the non-root launcher that the elevated window is initialized and ready.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn signal_unix_root_ready() {
     if is_administrator() {
         if let Ok(stamp) = std::env::var("GEOSHIELD_READY_STAMP") {
             if stamp.starts_with("/tmp/geoshield-ready-") {
@@ -461,7 +462,102 @@ pub fn signal_linux_root_ready() {
     }
 }
 
-#[cfg(all(not(windows), not(target_os = "linux")))]
+/// Launches the current executable elevated on macOS via native AppleScript admin dialog (`osascript`).
+#[cfg(target_os = "macos")]
+pub async fn relaunch_as_admin_async() -> Result<(), String> {
+    use std::process::{Command, Stdio};
+
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Unable to determine executable path: {}", e))?;
+    let exe_str = exe.to_string_lossy().to_string();
+
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis()
+    );
+    let ready_stamp = format!("/tmp/geoshield-ready-{}", nonce);
+    let _ = std::fs::remove_file(&ready_stamp);
+
+    let sh_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let mut env_parts: Vec<String> = vec![format!("GEOSHIELD_READY_STAMP={}", sh_quote(&ready_stamp))];
+    if let Some(cfg) = dirs::config_dir() {
+        env_parts.push(format!(
+            "GEOSHIELD_USER_CONFIG_HOME={}",
+            sh_quote(&cfg.to_string_lossy())
+        ));
+    }
+    if let Some(desk) = dirs::desktop_dir() {
+        env_parts.push(format!(
+            "GEOSHIELD_USER_DESKTOP={}",
+            sh_quote(&desk.to_string_lossy())
+        ));
+    }
+    if let Some(home) = dirs::home_dir() {
+        env_parts.push(format!(
+            "GEOSHIELD_USER_HOME={}",
+            sh_quote(&home.to_string_lossy())
+        ));
+    }
+    if let Ok(user) = std::env::var("USER") {
+        if !user.is_empty() {
+            env_parts.push(format!("GEOSHIELD_ORIG_USER={}", sh_quote(&user)));
+        }
+    }
+
+    let shell_cmd = format!(
+        "nohup env {} {} >/dev/null 2>&1 &",
+        env_parts.join(" "),
+        sh_quote(&exe_str)
+    );
+    let escaped_apple = shell_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "do shell script \"{}\" with administrator privileges",
+        escaped_apple
+    );
+
+    let mut child = Command::new("osascript")
+        .args(["-e", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start osascript: {}", e))?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        if Path::new(&ready_stamp).exists() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            return Ok(());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    // osascript returned immediately because of `nohup ... &`; give elevated app up to 5s to signal ready
+                    for _ in 0..30 {
+                        if Path::new(&ready_stamp).exists() {
+                            return Ok(());
+                        }
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
+                    return Ok(());
+                }
+                let _ = std::fs::remove_file(&ready_stamp);
+                return Err("Administrator authorization was cancelled.".to_string());
+            }
+            Ok(None) => {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            Err(e) => {
+                return Err(format!("Failed checking osascript status: {}", e));
+            }
+        }
+    }
+
+    Err("Timed out waiting for elevated GeoShield window to start.".to_string())
+}
+
+#[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
 pub fn relaunch_as_admin() -> Result<(), String> {
     Err("Admin elevation is not supported on this OS.".to_string())
 }
@@ -502,7 +598,7 @@ fn spawn_linux_xdg_open(target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a folder in the OS file manager (Windows Explorer / Linux xdg-open).
+/// Opens a folder in the OS file manager (Windows Explorer / macOS Finder / Linux xdg-open).
 pub fn open_folder(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -515,14 +611,22 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     {
         spawn_linux_xdg_open(path)
     }
-    #[cfg(all(not(windows), not(target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
     {
         let _ = path;
         Err("Not supported on this OS".to_string())
     }
 }
 
-/// Highlights an exported file in Windows Explorer (`/select,`) or opens its folder on Linux.
+/// Highlights an exported file in Windows Explorer (`/select,`), macOS Finder (`open -R`), or opens its folder on Linux.
 pub fn reveal_file(path: &Path) {
     #[cfg(windows)]
     {
@@ -535,7 +639,14 @@ pub fn reveal_file(path: &Path) {
             let _ = spawn_linux_xdg_open(parent);
         }
     }
-    #[cfg(all(not(windows), not(target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
     {
         let _ = path;
     }

@@ -104,7 +104,7 @@ impl RecoveryScriptService {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub fn write_and_arm(&self, snapshot: &SystemStateSnapshot, _is_admin: bool) {
         let _ = std::fs::create_dir_all(&self.base_dir);
         let mut lines = vec![
@@ -118,6 +118,31 @@ impl RecoveryScriptService {
                 && tz.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
             {
                 lines.push(format!("timedatectl set-timezone '{}' 2>/dev/null || true", tz));
+            }
+        }
+        lines.push(format!(
+            "rm -f '{}' '{}'",
+            self.snapshot_path.to_string_lossy(),
+            self.script_path.to_string_lossy()
+        ));
+        let _ = std::fs::write(&self.script_path, lines.join("\n"));
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn write_and_arm(&self, snapshot: &SystemStateSnapshot, _is_admin: bool) {
+        let _ = std::fs::create_dir_all(&self.base_dir);
+        let mut lines = vec![
+            "#!/bin/sh".to_string(),
+            "pfctl -a com.geoshield -F all 2>/dev/null || true".to_string(),
+            "pfctl -f /etc/pf.conf 2>/dev/null || true".to_string(),
+            "rm -f /tmp/geoshield-pf-*.conf 2>/dev/null || true".to_string(),
+        ];
+        if let Some(ref tz) = snapshot.original_windows_timezone {
+            if !tz.is_empty()
+                && !tz.contains("..")
+                && tz.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
+            {
+                lines.push(format!("systemsetup -settimezone '{}' 2>/dev/null || true", tz));
             }
         }
         lines.push(format!(
@@ -198,7 +223,7 @@ impl RecoveryScriptService {
     }
 
     /// Synchronous ultra-fast restore on Linux SIGTERM/SIGINT/quit.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub fn restore_sync_now(&self, snapshot: Option<&SystemStateSnapshot>, is_admin: bool) {
         if is_admin {
             crate::protections::delete_nft_table_sync();
@@ -211,5 +236,52 @@ impl RecoveryScriptService {
         }
         let _ = std::fs::remove_file(&self.snapshot_path);
         self.disarm(is_admin);
+    }
+
+    /// Synchronous ultra-fast restore on macOS SIGTERM/SIGINT/quit.
+    #[cfg(target_os = "macos")]
+    pub fn restore_sync_now(&self, snapshot: Option<&SystemStateSnapshot>, is_admin: bool) {
+        if is_admin {
+            crate::protections::flush_pf_anchor_sync();
+            crate::protections::remove_browser_policy_files_sync();
+            if let Some(snap) = snapshot {
+                if let Some(ref tz) = snap.original_windows_timezone {
+                    crate::timezone::restore_system_timezone_sync(tz);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&self.snapshot_path);
+        self.disarm(is_admin);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_script_rejects_injection_and_disarms_cleanly() {
+        let tmp = std::env::temp_dir().join(format!(
+            "geoshield-recovery-test-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let svc = RecoveryScriptService::new(tmp.clone());
+
+        let snap = SystemStateSnapshot {
+            original_windows_timezone: Some("Europe/Berlin'; rm -rf /; '".into()),
+            original_locale: Some("en-US; whoami".into()),
+            ..Default::default()
+        };
+
+        svc.write_and_arm(&snap, false);
+        let script = std::fs::read_to_string(&svc.script_path).expect("recovery script written");
+        assert!(
+            !script.contains("rm -rf") && !script.contains("whoami"),
+            "Recovery script must reject shell/PowerShell injection in timezone/locale!"
+        );
+
+        svc.disarm(false);
+        assert!(!svc.script_path.exists(), "disarm() must remove recovery script");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

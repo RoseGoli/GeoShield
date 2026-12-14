@@ -104,11 +104,11 @@
 <a id="download"></a>
 ## ⬇️ التحميل والتثبيت
 
-افتح صفحة **[أحدث إصدار (v2.8.2)](https://github.com/RoseGoli/GeoShield/releases/latest)** واختر نظامك:
+افتح صفحة **[أحدث إصدار (v2.9.0)](https://github.com/RoseGoli/GeoShield/releases/latest)** واختر نظامك:
 
 ### 🪟 Windows 10 / 11 (x64)
 - **[`GeoShield-Portable.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — ملف تنفيذي محمول واحد (**~5.6 ميجابايت**، لا يحتاج تثبيتاً، يدعم التحديث الفوري)
-- **[`GeoShield-Setup-2.8.2.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.8.2.exe)** — مثبّت NSIS خفيف (**~4.2 ميجابايت**) مع اختصارات قائمة ابدأ وسطح المكتب
+- **[`GeoShield-Setup-2.9.0.exe`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.9.0.exe)** — مثبّت NSIS خفيف (**~4.2 ميجابايت**) مع اختصارات قائمة ابدأ وسطح المكتب
 
 > 💡 يتضمن إصدار Windows صلاحية `requireAdministrator` تلقائياً ليطلب موافقة UAC عند التشغيل لتفعيل الحماية الكاملة للوقت والجدار الناري والسجل.
 
@@ -124,17 +124,32 @@ chmod +x GeoShield-Linux-x86_64.AppImage
 
 <div dir="rtl">
 
-- **[`GeoShield-Linux-2.8.2-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.8.2-amd64.deb)** — حزمة أصلية لأنظمة Debian / Ubuntu / Mint / Pop!_OS (**~3.0 ميجابايت**):
+- **[`GeoShield-Linux-2.9.0-amd64.deb`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.9.0-amd64.deb)** — حزمة أصلية لأنظمة Debian / Ubuntu / Mint / Pop!_OS (**~3.0 ميجابايت**):
 
 </div>
 
 ```bash
-sudo apt install ./GeoShield-Linux-2.8.2-amd64.deb
+sudo apt install ./GeoShield-Linux-2.9.0-amd64.deb
 ```
 
 <div dir="rtl">
 
 > 💡 في Linux اضغط على **Run as Admin** داخل التطبيق لرفع الصلاحيات بأمان عبر Polkit (`pkexec`) — أو شغّله مباشرة عبر `sudo ./GeoShield-Linux-x86_64.AppImage` (يقوم GeoShield بربط `DISPLAY` و`XAUTHORITY` تلقائياً).
+
+### 🍎 macOS (Apple Silicon و Intel — نسخة Universal)
+- **[`GeoShield-macOS-Universal.dmg`](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-macOS-Universal.dmg)** — حزمة أصلية لنظام macOS 12+ (متوافقة مع معالجات M1–M4 و Intel):
+  1. افتح `GeoShield-macOS-Universal.dmg` واسحب **GeoShield** إلى مجلد **Applications**.
+  2. إذا ظهر تنبيه Gatekeeper للبناء غير الموقّع، نفّذ هذا الأمر مرة واحدة في Terminal:
+
+</div>
+
+```bash
+xattr -cr /Applications/GeoShield.app
+```
+
+<div dir="rtl">
+
+  3. شغّل التطبيق واضغط **Run as Admin** لتفعيل جدار الحماية `pf` والمنطقة الزمنية `systemsetup` وسياسات المتصفح.
 
 ---
 

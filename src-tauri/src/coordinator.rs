@@ -1167,16 +1167,16 @@ impl Coordinator {
         ActionResult::ok("System defaults restored.")
     }
 
-    /// Stops the local bridge (freeing port 47821) prior to Linux `pkexec` elevation handoff.
-    #[cfg(target_os = "linux")]
+    /// Stops the local bridge (freeing port 47821) prior to Unix elevation handoff.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub async fn pause_for_relaunch(&self) {
         let mut st = self.state.lock().await;
         st.bridge.stop();
         st.is_restoring_on_exit = true;
     }
 
-    /// Resumes the local bridge if the user cancels or fails Linux `pkexec` elevation.
-    #[cfg(target_os = "linux")]
+    /// Resumes the local bridge if the user cancels or fails Unix elevation.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub async fn resume_after_cancelled_relaunch(&self) {
         let (enabled, port) = {
             let mut st = self.state.lock().await;
@@ -1874,13 +1874,22 @@ impl Coordinator {
                 format!("(query failed: {})", res.stderr)
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
             let res = crate::win_utils::run_exe("nft", &["list", "table", "inet", "geoshield"], 3000).await;
             if res.ok && !res.stdout.is_empty() {
                 res.stdout
             } else {
                 "none (table inet geoshield not present)".to_string()
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let res = crate::win_utils::run_exe("pfctl", &["-a", "com.geoshield", "-sr"], 3000).await;
+            if res.ok && !res.stdout.is_empty() {
+                res.stdout
+            } else {
+                "none (anchor com.geoshield empty)".to_string()
             }
         }
     }

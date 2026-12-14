@@ -115,7 +115,18 @@ const IGNORE_VIRTUAL_KEYWORDS: &[&str] = &[
 
 fn is_ignored_virtual(name: &str, description: &str) -> bool {
     let lower_name = name.to_lowercase();
-    if lower_name == "lo" || lower_name.starts_with("br-") {
+    if lower_name == "lo"
+        || lower_name == "lo0"
+        || lower_name.starts_with("br-")
+        || lower_name.starts_with("awdl")
+        || lower_name.starts_with("llw")
+        || lower_name.starts_with("anpi")
+        || lower_name.starts_with("bridge")
+        || lower_name.starts_with("gif")
+        || lower_name.starts_with("stf")
+        || lower_name.starts_with("xhc")
+        || lower_name == "ap1"
+    {
         return true;
     }
     let combined = format!("{} {}", name, description).to_lowercase();
@@ -148,7 +159,7 @@ fn classify_vpn(name: &str, description: &str, section_header: &str) -> (bool, O
     (false, None)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn clean_ip(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     for suffix in ["(Preferred)", "(preferred)", "(Tentative)", "(tentative)"] {
@@ -160,7 +171,7 @@ fn clean_ip(raw: &str) -> String {
     s.trim().to_string()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn parse_ipconfig_all(output: &str) -> Vec<NetworkAdapterSummary> {
     let mut adapters = Vec::new();
     let mut current_header = String::new();
@@ -360,7 +371,7 @@ pub async fn detect_vpn_status() -> VpnStatus {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn read_linux_resolv_dns() -> Vec<String> {
     let mut dns = Vec::new();
     if let Ok(content) = std::fs::read_to_string("/etc/resolv.conf") {
@@ -377,43 +388,31 @@ fn read_linux_resolv_dns() -> Vec<String> {
     dns
 }
 
-#[cfg(not(windows))]
-fn classify_linux_interface(name: &str, link_type: &str) -> (bool, Option<String>) {
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn classify_unix_interface(name: &str, link_type: &str) -> (bool, Option<String>) {
     if is_ignored_virtual(name, link_type) {
         return (false, None);
     }
     let lower = name.to_lowercase();
     for prefix in [
-        "tun", "tap", "wg", "ppp", "utun", "zt", "cscotun", "nordlynx", "mullvad", "proton",
-        "tailscale", "warp", "cloudflare", "sing", "mihomo", "clash", "hiddify", "v2ray",
-        "xray", "nekobox", "amnezia",
+        "tun", "tap", "wg", "ppp", "utun", "ipsec", "zt", "cscotun", "nordlynx", "mullvad",
+        "proton", "tailscale", "warp", "cloudflare", "sing", "mihomo", "clash", "hiddify",
+        "v2ray", "xray", "nekobox", "amnezia",
     ] {
         if lower.starts_with(prefix) {
-            return (true, Some(format!("Matched Linux VPN interface \"{}\"", name)));
+            return (true, Some(format!("Matched VPN interface \"{}\"", name)));
         }
     }
     classify_vpn(name, link_type, "")
 }
 
-#[cfg(not(windows))]
-pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
-    let now = chrono::Utc::now().to_rfc3339();
-    let res = run_exe("ip", &["-j", "addr", "show", "up"], 4000).await;
-    if !res.ok || res.stdout.is_empty() {
-        return Err(if res.stderr.is_empty() {
-            "ip addr returned empty output".to_string()
-        } else {
-            res.stderr
-        });
-    }
-
-    let Ok(ifaces) = serde_json::from_str::<Vec<serde_json::Value>>(&res.stdout) else {
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_ip_addr_json(stdout: &str, system_dns: &[String]) -> Result<Vec<NetworkAdapterSummary>, String> {
+    let Ok(ifaces) = serde_json::from_str::<Vec<serde_json::Value>>(stdout) else {
         return Err("Failed to parse ip -j addr output".to_string());
     };
 
-    let system_dns = read_linux_resolv_dns();
     let mut all_adapters = Vec::new();
-
     for iface in ifaces {
         let name = iface
             .get("ifname")
@@ -460,7 +459,7 @@ pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
             continue;
         }
 
-        let (is_vpn, vpn_reason) = classify_linux_interface(&name, &link_type);
+        let (is_vpn, vpn_reason) = classify_unix_interface(&name, &link_type);
         all_adapters.push(NetworkAdapterSummary {
             description: if link_type.is_empty() {
                 name.clone()
@@ -471,12 +470,170 @@ pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
             status: "Up".to_string(),
             ipv4_addresses: ipv4,
             ipv6_addresses: ipv6,
-            dns_servers: if is_vpn { system_dns.clone() } else { Vec::new() },
+            dns_servers: if is_vpn { system_dns.to_vec() } else { Vec::new() },
             is_vpn,
             vpn_reason,
         });
     }
+    Ok(all_adapters)
+}
 
+#[cfg(target_os = "linux")]
+pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let res = run_exe("ip", &["-j", "addr", "show", "up"], 4000).await;
+    if !res.ok || res.stdout.is_empty() {
+        return Err(if res.stderr.is_empty() {
+            "ip addr returned empty output".to_string()
+        } else {
+            res.stderr
+        });
+    }
+
+    let system_dns = read_linux_resolv_dns();
+    let all_adapters = parse_linux_ip_addr_json(&res.stdout, &system_dns)?;
+    Ok(finalize_vpn_status(all_adapters, now))
+}
+
+#[cfg(target_os = "macos")]
+async fn read_macos_dns_servers() -> Vec<String> {
+    let mut dns = Vec::new();
+    let res = run_exe("scutil", &["--dns"], 2500).await;
+    if res.ok {
+        for line in res.stdout.lines() {
+            let t = line.trim();
+            if t.starts_with("nameserver[") {
+                if let Some((_, val)) = t.split_once(':') {
+                    let ip = val.trim();
+                    if !ip.is_empty() && !dns.iter().any(|d| d == ip) {
+                        dns.push(ip.to_string());
+                    }
+                }
+            }
+        }
+    }
+    dns
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_ifconfig(stdout: &str, system_dns: &[String]) -> Vec<NetworkAdapterSummary> {
+    let mut all_adapters = Vec::new();
+    let mut cur_name = String::new();
+    let mut cur_is_up = false;
+    let mut cur_inactive = false;
+    let mut cur_p2p = false;
+    let mut cur_ipv4: Vec<String> = Vec::new();
+    let mut cur_ipv6: Vec<String> = Vec::new();
+
+    let flush = |all_adapters: &mut Vec<NetworkAdapterSummary>,
+                 cur_name: &mut String,
+                 cur_is_up: &mut bool,
+                 cur_inactive: &mut bool,
+                 cur_p2p: &mut bool,
+                 cur_ipv4: &mut Vec<String>,
+                 cur_ipv6: &mut Vec<String>| {
+        if !cur_name.is_empty()
+            && *cur_is_up
+            && !*cur_inactive
+            && (!cur_ipv4.is_empty() || !cur_ipv6.is_empty())
+        {
+            let link_hint = if *cur_p2p { "pointopoint" } else { "ethernet" };
+            let (is_vpn, vpn_reason) = classify_unix_interface(cur_name, link_hint);
+            all_adapters.push(NetworkAdapterSummary {
+                description: format!("{} ({})", cur_name, link_hint),
+                name: cur_name.clone(),
+                status: "Up".to_string(),
+                ipv4_addresses: std::mem::take(cur_ipv4),
+                ipv6_addresses: std::mem::take(cur_ipv6),
+                dns_servers: if is_vpn { system_dns.to_vec() } else { Vec::new() },
+                is_vpn,
+                vpn_reason,
+            });
+        }
+        cur_name.clear();
+        *cur_is_up = false;
+        *cur_inactive = false;
+        *cur_p2p = false;
+        cur_ipv4.clear();
+        cur_ipv6.clear();
+    };
+
+    for raw in stdout.lines() {
+        if !raw.starts_with(' ') && !raw.starts_with('\t') {
+            if let Some((iface, rest)) = raw.split_once(':') {
+                flush(
+                    &mut all_adapters,
+                    &mut cur_name,
+                    &mut cur_is_up,
+                    &mut cur_inactive,
+                    &mut cur_p2p,
+                    &mut cur_ipv4,
+                    &mut cur_ipv6,
+                );
+                let name = iface.trim();
+                if name != "lo0" && !rest.contains("LOOPBACK") {
+                    cur_name = name.to_string();
+                    cur_is_up = rest.contains("UP");
+                    cur_p2p = rest.contains("POINTOPOINT");
+                }
+            }
+            continue;
+        }
+        if cur_name.is_empty() {
+            continue;
+        }
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("status: inactive") {
+            cur_inactive = true;
+        } else if let Some(rest) = t.strip_prefix("inet ") {
+            if let Some(ip) = rest.split_whitespace().next() {
+                if ip.parse::<std::net::Ipv4Addr>().is_ok()
+                    && !ip.starts_with("127.")
+                    && !ip.starts_with("169.254.")
+                {
+                    cur_ipv4.push(ip.to_string());
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("inet6 ") {
+            if let Some(raw_ip) = rest.split_whitespace().next() {
+                let ip = raw_ip.split('%').next().unwrap_or(raw_ip);
+                if ip.parse::<std::net::Ipv6Addr>().is_ok()
+                    && ip != "::1"
+                    && !ip.to_lowercase().starts_with("fe80:")
+                {
+                    cur_ipv6.push(ip.to_string());
+                }
+            }
+        }
+    }
+
+    flush(
+        &mut all_adapters,
+        &mut cur_name,
+        &mut cur_is_up,
+        &mut cur_inactive,
+        &mut cur_p2p,
+        &mut cur_ipv4,
+        &mut cur_ipv6,
+    );
+
+    all_adapters
+}
+
+#[cfg(target_os = "macos")]
+pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let res = run_exe("ifconfig", &["-u"], 4000).await;
+    if !res.ok || res.stdout.is_empty() {
+        return Err(if res.stderr.is_empty() {
+            "ifconfig returned empty output".to_string()
+        } else {
+            res.stderr
+        });
+    }
+
+    let system_dns = read_macos_dns_servers().await;
+    let all_adapters = parse_macos_ifconfig(&res.stdout, &system_dns);
     Ok(finalize_vpn_status(all_adapters, now))
 }
 
@@ -628,7 +785,7 @@ pub async fn detect_running_vpn_processes() -> Vec<String> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         if let Ok(entries) = std::fs::read_dir("/proc") {
             for entry in entries.flatten() {
@@ -646,6 +803,25 @@ pub async fn detect_running_vpn_processes() -> Vec<String> {
                     {
                         matched.push(proc_name.to_string());
                     }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = run_exe("ps", &["-eo", "comm"], 3000).await;
+        if out.ok {
+            for line in out.stdout.lines().skip(1) {
+                let raw = line.trim();
+                let proc_name = raw.rsplit('/').next().unwrap_or(raw).trim();
+                let lower = proc_name.to_lowercase();
+                if !proc_name.is_empty()
+                    && DIAGNOSTIC_VPN_PROCESS_KEYWORDS
+                        .iter()
+                        .any(|kw| lower.contains(kw))
+                    && !matched.iter().any(|m: &String| m.eq_ignore_ascii_case(proc_name))
+                {
+                    matched.push(proc_name.to_string());
                 }
             }
         }
@@ -709,7 +885,7 @@ pub async fn collect_sanitized_interface_dump() -> String {
             lines.join("\n")
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         let res = run_exe("ip", &["-brief", "addr"], 3000).await;
         if res.ok && !res.stdout.is_empty() {
@@ -721,5 +897,120 @@ pub async fn collect_sanitized_interface_dump() -> String {
         } else {
             format!("(ip -brief addr unavailable: {})", res.stderr)
         }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let res = run_exe("ifconfig", &["-u"], 3000).await;
+        if res.ok && !res.stdout.is_empty() {
+            let mut lines = Vec::new();
+            for raw in res.stdout.lines() {
+                if !raw.starts_with(' ') && !raw.starts_with('\t') {
+                    lines.push(format!("  {}", raw.trim()));
+                } else {
+                    let t = raw.trim();
+                    if t.starts_with("inet ") || t.starts_with("inet6 ") || t.starts_with("status:") {
+                        lines.push(format!("    {}", t));
+                    }
+                }
+            }
+            lines.join("\n")
+        } else {
+            format!("(ifconfig unavailable: {})", res.stderr)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_ipconfig_parses_multilingual_vpn_and_ignores_virtual_and_disconnected() {
+        let sample = "\
+Windows-IP-Konfiguration
+
+Ethernet-Adapter vEthernet (WSL):
+   Beschreibung. . . . . . . . . . . : Hyper-V Virtual Ethernet Adapter
+   IPv4-Adresse  . . . . . . . . . . : 172.24.0.1(Preferred)
+
+Drahtlos-LAN-Adapter WLAN:
+   Beschreibung. . . . . . . . . . . : Intel(R) Wi-Fi 6E AX211
+   IPv4-Adresse  . . . . . . . . . . : 192.168.1.42(Preferred)
+   Verbindungslokale IPv6-Adresse  . : fe80::1234%11(Preferred)
+
+Ethernet-Adapter Ethernet:
+   Medienstatus. . . . . . . . . . . : Medium getrennt
+   Beschreibung. . . . . . . . . . . : Realtek PCIe GbE
+   IPv4-Adresse  . . . . . . . . . . : 169.254.10.20
+
+Unbekannter Adapter singbox_tun:
+   Beschreibung. . . . . . . . . . . : Wintun Userspace Tunnel
+   IPv4-Adresse  . . . . . . . . . . : 172.19.0.1(Preferred)
+   DNS-Server  . . . . . . . . . . . : 1.1.1.1
+                                       9.9.9.9
+";
+        let adapters = parse_ipconfig_all(sample);
+        let status = finalize_vpn_status(adapters, "now".into());
+        assert!(status.connected);
+        assert_eq!(status.vpn_ipv4.as_deref(), Some("172.19.0.1"));
+        assert_eq!(status.vpn_dns_servers, vec!["1.1.1.1", "9.9.9.9"]);
+        assert_eq!(status.physical_adapters.len(), 1);
+        assert_eq!(status.physical_adapters[0].name, "WLAN");
+    }
+
+    #[test]
+    fn linux_ip_json_detects_vpn_and_filters_docker_veth_and_down() {
+        let sample = r#"[
+            {"ifname":"lo","link_type":"loopback","operstate":"UNKNOWN","addr_info":[{"family":"inet","local":"127.0.0.1"}]},
+            {"ifname":"docker0","link_type":"ether","operstate":"UP","addr_info":[{"family":"inet","local":"172.17.0.1"}]},
+            {"ifname":"br-9f8e7d","link_type":"ether","operstate":"UP","addr_info":[{"family":"inet","local":"172.18.0.1"}]},
+            {"ifname":"eth1","link_type":"ether","operstate":"DOWN","addr_info":[{"family":"inet","local":"192.168.5.5"}]},
+            {"ifname":"wlan0","link_type":"ether","operstate":"UP","addr_info":[{"family":"inet","local":"192.168.1.50"},{"family":"inet6","local":"fe80::1"}]},
+            {"ifname":"wg0","link_type":"none","operstate":"UNKNOWN","addr_info":[{"family":"inet","local":"10.66.66.2"}]}
+        ]"#;
+        let adapters = parse_linux_ip_addr_json(sample, &["1.1.1.1".into()]).unwrap();
+        let status = finalize_vpn_status(adapters, "now".into());
+        assert!(status.connected);
+        assert_eq!(status.adapter_name.as_deref(), Some("wg0"));
+        assert_eq!(status.vpn_ipv4.as_deref(), Some("10.66.66.2"));
+        assert_eq!(status.physical_adapters.len(), 1);
+        assert_eq!(status.physical_adapters[0].name, "wlan0");
+    }
+
+    #[test]
+    fn macos_ifconfig_ignores_link_local_system_utun_and_detects_real_vpn() {
+        // Case 1: No VPN connected — macOS still has system utun0/utun1 with fe80:: and awdl0/llw0!
+        let no_vpn = "\
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.168.1.77 netmask 0xffffff00 broadcast 192.168.1.255
+\tinet6 fe80::aede:48ff:fe00:1122%en0 prefixlen 64
+\tstatus: active
+awdl0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet6 fe80::1%awdl0 prefixlen 64
+\tstatus: active
+utun0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+\tinet6 fe80::abc:def%utun0 prefixlen 64
+en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 10.0.0.5 netmask 0xffffff00
+\tstatus: inactive
+";
+        let st1 = finalize_vpn_status(parse_macos_ifconfig(no_vpn, &[]), "now".into());
+        assert!(!st1.connected, "Link-local macOS system utun0 must NEVER false-positive as VPN!");
+        assert_eq!(st1.physical_adapters.len(), 1);
+        assert_eq!(st1.physical_adapters[0].name, "en0");
+
+        // Case 2: Active VPN on utun3 with IPv4
+        let with_vpn = format!(
+            "{}utun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1420\n\tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffffff\n",
+            no_vpn
+        );
+        let st2 = finalize_vpn_status(parse_macos_ifconfig(&with_vpn, &["1.1.1.1".into()]), "now".into());
+        assert!(st2.connected);
+        assert_eq!(st2.adapter_name.as_deref(), Some("utun3"));
+        assert_eq!(st2.vpn_ipv4.as_deref(), Some("10.8.0.2"));
+        assert_eq!(st2.physical_adapters.len(), 1);
+        assert_eq!(st2.physical_adapters[0].name, "en0");
     }
 }

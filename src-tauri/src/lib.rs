@@ -7,8 +7,11 @@ mod models;
 mod presets;
 #[cfg(windows)]
 mod protections;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "protections_linux.rs"]
+mod protections;
+#[cfg(target_os = "macos")]
+#[path = "protections_macos.rs"]
 mod protections;
 mod recovery;
 mod stun;
@@ -205,11 +208,11 @@ async fn relaunch_admin(
         return Ok(ActionResult::ok("Already running as Administrator."));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         // Stop bridge (freeing port 47821) & release single-instance lock BEFORE spawning root,
-        // while keeping this window alive until root's GTK window confirms readiness.
-        // If user cancels pkexec, seamlessly restore bridge + lock without crashing or closing!
+        // while keeping this window alive until the elevated window confirms readiness.
+        // If user cancels elevation, seamlessly restore bridge + lock without crashing or closing!
         coord.pause_for_relaunch().await;
         win_utils::release_single_instance_mutex();
         match win_utils::relaunch_as_admin_async().await {
@@ -225,7 +228,7 @@ async fn relaunch_admin(
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         coord.restore_sync_for_shutdown();
         win_utils::release_single_instance_mutex();
@@ -320,6 +323,12 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn load_app_icon(app: &AppHandle) -> Option<tauri::image::Image<'static>> {
+    app.default_window_icon()
+        .map(|i| tauri::image::Image::new_owned(i.rgba().to_vec(), i.width(), i.height()))
+        .or_else(|| tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")).ok())
+}
+
 fn setup_tray(app: &AppHandle, coord: Arc<Coordinator>) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Show GeoShield", true, None::<&str>)?;
     let toggle_item = MenuItem::with_id(app, "toggle", "Toggle Protection", true, None::<&str>)?;
@@ -333,8 +342,13 @@ fn setup_tray(app: &AppHandle, coord: Arc<Coordinator>) -> tauri::Result<()> {
         .tooltip("GeoShield — Privacy & VPN Shield")
         .show_menu_on_left_click(false);
 
-    if let Some(icon) = app.default_window_icon().cloned() {
+    if let Some(icon) = load_app_icon(app) {
         builder = builder.icon(icon);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Render full-color GeoShield emblem in the macOS menu bar instead of monochrome mask
+        builder = builder.icon_as_template(false);
     }
 
     let coord_menu = Arc::clone(&coord);
@@ -446,6 +460,9 @@ pub fn run() {
             // Ensure WebView zoom is 1.0 and fit window cleanly inside the monitor's logical work area.
             // Guard against Wayland/Linux returning 0x0 work_area before surface mapping!
             if let Some(win) = handle.get_webview_window("main") {
+                if let Some(icon) = load_app_icon(&handle) {
+                    let _ = win.set_icon(icon);
+                }
                 let _ = win.set_zoom(1.0);
                 let (default_w, default_h) = (396.0_f64, 648.0_f64);
                 if let Ok(Some(mon)) = win.current_monitor().or_else(|_| win.primary_monitor()) {
@@ -468,9 +485,9 @@ pub fn run() {
             if setup_tray(&handle, Arc::clone(&coord_setup)).is_ok() {
                 TRAY_AVAILABLE.store(true, Ordering::SeqCst);
             }
-            // Signal non-root launcher ONLY AFTER GTK + WebView window have initialized cleanly!
-            #[cfg(target_os = "linux")]
-            win_utils::signal_linux_root_ready();
+            // Signal non-root launcher ONLY AFTER native window has initialized cleanly!
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            win_utils::signal_unix_root_ready();
             #[cfg(unix)]
             spawn_unix_shutdown_signal_listener(Arc::clone(&coord_setup), handle.clone());
             let c = Arc::clone(&coord_setup);
@@ -488,4 +505,191 @@ pub fn run() {
             coord_exit.restore_sync_for_shutdown();
         }
     });
+}
+
+#[cfg(test)]
+mod cross_platform_safety_tests {
+    use std::path::Path;
+
+    #[test]
+    fn all_desktop_app_icons_exist_have_valid_headers_and_are_bundled() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let conf_text = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))
+            .expect("tauri.conf.json must exist");
+        let conf: serde_json::Value =
+            serde_json::from_str(&conf_text).expect("tauri.conf.json must be valid JSON");
+
+        let icons = conf["bundle"]["icon"]
+            .as_array()
+            .expect("bundle.icon must be an array");
+        let icon_strs: Vec<&str> = icons.iter().filter_map(|v| v.as_str()).collect();
+
+        // Every platform's required icon must be listed in tauri.conf.json
+        for required in [
+            "icons/32x32.png",
+            "icons/64x64.png",
+            "icons/128x128.png",
+            "icons/128x128@2x.png",
+            "icons/icon.png",
+            "icons/icon.ico",
+            "icons/icon.icns",
+        ] {
+            assert!(
+                icon_strs.contains(&required),
+                "Missing required desktop icon '{}' in tauri.conf.json bundle.icon",
+                required
+            );
+            let full = manifest_dir.join(required);
+            let bytes = std::fs::read(&full)
+                .unwrap_or_else(|_| panic!("Icon file {:?} missing on disk", full));
+            assert!(bytes.len() > 100, "Icon file {:?} is unexpectedly empty", full);
+
+            if required.ends_with(".png") {
+                assert_eq!(
+                    &bytes[..8],
+                    b"\x89PNG\r\n\x1a\n",
+                    "Icon {:?} does not have valid PNG magic header",
+                    full
+                );
+            } else if required.ends_with(".ico") {
+                assert_eq!(
+                    &bytes[..4],
+                    &[0, 0, 1, 0],
+                    "Icon {:?} does not have valid ICO magic header",
+                    full
+                );
+            } else if required.ends_with(".icns") {
+                assert_eq!(
+                    &bytes[..4],
+                    b"icns",
+                    "Icon {:?} does not have valid macOS ICNS magic header",
+                    full
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn frontend_dist_assets_are_complete_and_prevent_blank_load() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("project root");
+        let dist = root.join("dist-ui");
+        for asset in ["index.html", "app.js", "styles.css", "tauri-bridge.js", "logo.png"] {
+            let p = dist.join(asset);
+            let meta = std::fs::metadata(&p)
+                .unwrap_or_else(|_| panic!("Missing built UI asset {:?} (run npm run build:ui)", p));
+            assert!(meta.len() > 0, "Built UI asset {:?} is 0 bytes!", p);
+        }
+        let html = std::fs::read_to_string(dist.join("index.html")).unwrap();
+        for needle in ["logo.png", "styles.css", "tauri-bridge.js", "app.js"] {
+            assert!(
+                html.contains(needle),
+                "dist-ui/index.html is missing reference to '{}'",
+                needle
+            );
+        }
+    }
+
+    #[test]
+    fn all_three_os_backends_preserve_dns_resolution_and_avoid_global_lockout() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let win_src = std::fs::read_to_string(src_dir.join("protections.rs")).unwrap();
+        let lin_src = std::fs::read_to_string(src_dir.join("protections_linux.rs")).unwrap();
+        let mac_src = std::fs::read_to_string(src_dir.join("protections_macos.rs")).unwrap();
+
+        for (label, src) in [("Windows", &win_src), ("Linux", &lin_src), ("macOS", &mac_src)] {
+            assert!(
+                src.contains("ECS_FREE_DOH_MODE: &str = \"automatic\""),
+                "{} must use DoH mode 'automatic' (never 'secure' which breaks DNS!)",
+                label
+            );
+            assert!(
+                src.contains("FIREFOX_TRR_MODE: u32 = 2"),
+                "{} must use Firefox TRR mode 2 (never mode 3 which breaks DNS!)",
+                label
+            );
+            assert!(
+                !src.contains("DefaultOutboundAction Block"),
+                "{} must NEVER set global DefaultOutboundAction Block!",
+                label
+            );
+        }
+
+        // Verify Linux & macOS NEVER drop port 53 system-wide (prevents breaking normal OS/CLI/VPN DNS resolution!)
+        let lin_code: String = lin_src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .take_while(|l| !l.trim_start().starts_with("#[cfg(test)]"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mac_code: String = mac_src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .take_while(|l| !l.trim_start().starts_with("#[cfg(test)]"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !lin_code.contains("dport 53"),
+            "Linux nftables must NEVER block port 53 system-wide!"
+        );
+        assert!(
+            !mac_code.contains("port 53"),
+            "macOS pf must NEVER block port 53 system-wide!"
+        );
+        // Verify macOS never runs `pfctl -d` (which could interfere with OS firewall) and never edits /etc/pf.conf
+        assert!(!mac_code.contains("\"-d\""));
+        // Verify Linux autostart .desktop includes Icon=geoshield
+        assert!(lin_code.contains("Icon=geoshield"));
+    }
+
+    #[tokio::test]
+    async fn run_exe_timeout_prevents_hanging_on_stalled_subprocesses() {
+        #[cfg(windows)]
+        let res = crate::win_utils::run_exe(
+            "powershell.exe",
+            &["-NoProfile", "-Command", "Start-Sleep -Seconds 5"],
+            150,
+        )
+        .await;
+        #[cfg(unix)]
+        let res = crate::win_utils::run_exe("sleep", &["5"], 150).await;
+
+        assert!(!res.ok, "Stalled subprocess must time out rather than succeed");
+        assert!(
+            res.stderr.contains("timed out"),
+            "Expected timeout error, got: {}",
+            res.stderr
+        );
+    }
+
+    #[test]
+    fn all_builtin_location_presets_have_unique_ids_valid_coords_and_cldr_zones() {
+        let presets = crate::presets::location_presets();
+        assert!(presets.len() >= 50, "Expected >= 50 location presets");
+        let mut seen = std::collections::HashSet::new();
+        for p in presets {
+            assert!(seen.insert(p.id.clone()), "Duplicate preset ID '{}'", p.id);
+            assert!(
+                p.latitude.is_finite() && (-90.0..=90.0).contains(&p.latitude),
+                "Invalid latitude {} for preset {}",
+                p.latitude,
+                p.id
+            );
+            assert!(
+                p.longitude.is_finite() && (-180.0..=180.0).contains(&p.longitude),
+                "Invalid longitude {} for preset {}",
+                p.longitude,
+                p.id
+            );
+            assert_eq!(p.country_code.len(), 2, "Invalid ISO code for {}", p.id);
+            assert!(p.locale.contains('-'), "Invalid BCP-47 locale for {}", p.id);
+            assert!(
+                crate::presets::iana_to_windows_timezone(&p.iana_timezone).is_some(),
+                "Preset {} timezone '{}' missing from CLDR table",
+                p.id,
+                p.iana_timezone
+            );
+        }
+    }
 }

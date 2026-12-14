@@ -175,3 +175,52 @@ pub async fn probe_stun_servers(timeout_ms: u64) -> StunProbeResult {
         error: Some("No STUN server responded".to_string()),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_stun_packet(tx: &[u8; 12], attr_type: u16, attr_val: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&STUN_BINDING_SUCCESS.to_be_bytes());
+        pkt.extend_from_slice(&((4 + attr_val.len()) as u16).to_be_bytes());
+        pkt.extend_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+        pkt.extend_from_slice(tx);
+        pkt.extend_from_slice(&attr_type.to_be_bytes());
+        pkt.extend_from_slice(&(attr_val.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(attr_val);
+        pkt
+    }
+
+    #[test]
+    fn parses_xor_mapped_and_mapped_ipv4_and_rejects_malformed_packets() {
+        let tx = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+        // 1. Valid XOR-MAPPED-ADDRESS (203.0.113.42:54321)
+        let port: u16 = 54321;
+        let ip = u32::from(Ipv4Addr::new(203, 0, 113, 42));
+        let xport = port ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
+        let xip = ip ^ STUN_MAGIC_COOKIE;
+        let mut val = vec![0x00, 0x01];
+        val.extend_from_slice(&xport.to_be_bytes());
+        val.extend_from_slice(&xip.to_be_bytes());
+        let pkt = build_stun_packet(&tx, ATTR_XOR_MAPPED_ADDRESS, &val);
+        assert_eq!(parse_stun_response(&pkt, &tx), Some(("203.0.113.42".into(), 54321)));
+
+        // 2. Wrong transaction ID rejected
+        let wrong_tx = [9u8; 12];
+        assert_eq!(parse_stun_response(&pkt, &wrong_tx), None);
+
+        // 3. Valid MAPPED-ADDRESS fallback (198.51.100.7:12345)
+        let mut mval = vec![0x00, 0x01];
+        mval.extend_from_slice(&12345u16.to_be_bytes());
+        mval.extend_from_slice(&[198, 51, 100, 7]);
+        let mpkt = build_stun_packet(&tx, ATTR_MAPPED_ADDRESS, &mval);
+        assert_eq!(parse_stun_response(&mpkt, &tx), Some(("198.51.100.7".into(), 12345)));
+
+        // 4. Truncated & garbage packets never panic
+        assert_eq!(parse_stun_response(&[], &tx), None);
+        assert_eq!(parse_stun_response(&pkt[..19], &tx), None);
+        assert_eq!(parse_stun_response(&pkt[..24], &tx), None);
+    }
+}

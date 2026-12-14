@@ -1,8 +1,26 @@
 use crate::models::{BridgeProfilePayload, APP_VERSION};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, RwLock};
+
+fn is_allowed_bridge_origin(origin: &str) -> bool {
+    if origin.is_empty() || origin.contains('\r') || origin.contains('\n') {
+        return false;
+    }
+    if origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://") {
+        return true;
+    }
+    for prefix in ["http://127.0.0.1", "http://localhost"] {
+        if let Some(rest) = origin.strip_prefix(prefix) {
+            if rest.is_empty() || rest.starts_with(':') || rest.starts_with('/') {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 pub struct LocalBridgeServer {
     port: u16,
@@ -60,8 +78,13 @@ impl LocalBridgeServer {
                         let payload_clone = Arc::clone(&payload_ref);
                         tokio::spawn(async move {
                             let mut buf = [0u8; 2048];
-                            let n = match stream.read(&mut buf).await {
-                                Ok(n) if n > 0 => n,
+                            let n = match tokio::time::timeout(
+                                Duration::from_secs(3),
+                                stream.read(&mut buf),
+                            )
+                            .await
+                            {
+                                Ok(Ok(n)) if n > 0 => n,
                                 _ => return,
                             };
                             let req_str = String::from_utf8_lossy(&buf[..n]);
@@ -81,11 +104,7 @@ impl LocalBridgeServer {
                                 }
                             }
 
-                            let cors_header = if origin.starts_with("chrome-extension://")
-                                || origin.starts_with("moz-extension://")
-                                || origin.starts_with("http://127.0.0.1")
-                                || origin.starts_with("http://localhost")
-                            {
+                            let cors_header = if is_allowed_bridge_origin(&origin) {
                                 format!("Access-Control-Allow-Origin: {}\r\n", origin)
                             } else {
                                 String::new()
@@ -96,7 +115,11 @@ impl LocalBridgeServer {
                                     "HTTP/1.1 204 No Content\r\n{}Access-Control-Allow-Methods: GET, OPTIONS\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                     cors_header
                                 );
-                                let _ = stream.write_all(resp.as_bytes()).await;
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(3),
+                                    stream.write_all(resp.as_bytes()),
+                                )
+                                .await;
                                 return;
                             }
 
@@ -129,7 +152,11 @@ impl LocalBridgeServer {
                                 body.len(),
                                 body
                             );
-                            let _ = stream.write_all(resp.as_bytes()).await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(3),
+                                stream.write_all(resp.as_bytes()),
+                            )
+                            .await;
                         });
                     }
                 }
@@ -143,5 +170,71 @@ impl LocalBridgeServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    #[test]
+    fn cors_origin_validation_blocks_spoofed_localhost_and_crlf() {
+        assert!(is_allowed_bridge_origin("chrome-extension://abcdefghijklmnop"));
+        assert!(is_allowed_bridge_origin("moz-extension://1234-5678"));
+        assert!(is_allowed_bridge_origin("http://127.0.0.1"));
+        assert!(is_allowed_bridge_origin("http://127.0.0.1:47821"));
+        assert!(is_allowed_bridge_origin("http://localhost:3000"));
+
+        assert!(!is_allowed_bridge_origin(""));
+        assert!(!is_allowed_bridge_origin("https://evil.com"));
+        assert!(!is_allowed_bridge_origin("http://localhost.evil.com"));
+        assert!(!is_allowed_bridge_origin("http://127.0.0.1.evil.com"));
+        assert!(!is_allowed_bridge_origin("http://localhost\r\nX-Injected: 1"));
+    }
+
+    #[tokio::test]
+    async fn local_bridge_serves_health_profile_and_rejects_bad_methods() {
+        let probe_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = probe_listener.local_addr().unwrap().port();
+        drop(probe_listener);
+
+        let mut server = LocalBridgeServer::new(BridgeProfilePayload::default());
+        assert!(server.start(port).await);
+        assert!(server.is_running());
+
+        // 1. GET /api/health
+        let mut s = TcpStream::connect(format!("127.0.0.1:{}", port)).await.unwrap();
+        s.write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: chrome-extension://abc\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp.contains("Access-Control-Allow-Origin: chrome-extension://abc"));
+        assert!(resp.contains("\"service\":\"GeoShield\""));
+
+        // 2. POST /api/profile -> 405 Method Not Allowed, spoofed origin omitted
+        let mut s2 = TcpStream::connect(format!("127.0.0.1:{}", port)).await.unwrap();
+        s2.write_all(b"POST /api/profile HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost.evil.com\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp2 = String::new();
+        s2.read_to_string(&mut resp2).await.unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 405 Method Not Allowed"));
+        assert!(!resp2.contains("Access-Control-Allow-Origin:"));
+
+        // 3. Unknown route -> 404
+        let mut s3 = TcpStream::connect(format!("127.0.0.1:{}", port)).await.unwrap();
+        s3.write_all(b"GET /nope HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp3 = String::new();
+        s3.read_to_string(&mut resp3).await.unwrap();
+        assert!(resp3.starts_with("HTTP/1.1 404 Not Found"));
+
+        server.stop();
+        assert!(!server.is_running());
     }
 }

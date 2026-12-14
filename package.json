@@ -1,7 +1,7 @@
 {
   "name": "geoshield",
-  "version": "2.8.2",
-  "description": "Ultra-light native Windows & Linux privacy, geo-spoofing, and leak protection desktop app built with Tauri v2 (Rust)",
+  "version": "2.9.0",
+  "description": "Ultra-light native Windows, Linux & macOS privacy, geo-spoofing, and leak protection desktop app built with Tauri v2 (Rust)",
   "scripts": {
     "clean": "node -e \"const fs=require('fs');for(const d of ['dist','dist-ui'])fs.rmSync(d,{recursive:true,force:true});\"",
     "typecheck": "tsc -p tsconfig.renderer.json --noEmit",
@@ -9,7 +9,8 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "build:linux": "tauri build --bundles deb,appimage"
+    "build:linux": "tauri build --bundles deb,appimage",
+    "build:macos": "tauri build --target universal-apple-darwin --bundles dmg"
   },
   "keywords": [
     "privacy",

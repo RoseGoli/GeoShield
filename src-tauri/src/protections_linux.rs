@@ -389,16 +389,17 @@ pub async fn disable_and_restore_webrtc(snapshot: &mut SystemStateSnapshot, is_a
 }
 
 // ============================================================================
-// DNS & IPv6 Leak Protection (nftables on physical interfaces)
+// DNS & IPv6 Leak Protection (Zero-ECS Browser DoH + IPv6 nftables block)
 // ============================================================================
+// NOTE: Linux does NOT suffer from Windows's Smart Multi-Homed Name Resolution bug,
+// and nftables cannot scope rules per-browser executable like Windows Firewall.
+// Blanket system-wide `dport 53 drop` on physical NICs breaks normal OS domain resolution
+// (`ping`, `curl`, `apt`, Telegram, non-root VPN clients, and direct `/etc/resolv.conf`
+// queries). Therefore Linux DNS protection enforces Zero-ECS encrypted DoH in browsers
+// (with graceful fallback) and blocks IPv6 leaks on IPv4-only VPNs — NEVER breaking OS DNS!
 
 pub fn is_smart_multihomed_disabled() -> bool {
-    // Verify active nftables dns_out chain exists when protection is running
-    std::process::Command::new("nft")
-        .args(["list", "chain", "inet", NFT_TABLE, "dns_out"])
-        .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("dport 53"))
-        .unwrap_or(false)
+    is_ecs_free_doh_policy_active()
 }
 
 pub async fn enable_dns_ip_protection(
@@ -441,32 +442,8 @@ pub async fn enable_dns_ip_protection(
         .created_firewall_rules
         .retain(|r| !r.starts_with("GeoShield_DNS_") && r != "GeoShield_IPv6_Block_Outbound");
 
-    if ensure_nft_table_and_chain("dns_out").await {
-        if vpn_status.connected {
-            for adapter in &vpn_status.physical_adapters {
-                if !is_safe_iface(&adapter.name) {
-                    continue;
-                }
-                // Exempt uid 0 (root VPN daemons & systemd-resolved) so TUN VPN clients
-                // (sing-box, throne, xray, openvpn, wireguard) never starve on DNS TTL expiry!
-                let udp_rule = format!(
-                    "add rule inet {} dns_out oifname \"{}\" meta skuid != 0 udp dport 53 drop",
-                    NFT_TABLE, adapter.name
-                );
-                let tcp_rule = format!(
-                    "add rule inet {} dns_out oifname \"{}\" meta skuid != 0 tcp dport 53 drop",
-                    NFT_TABLE, adapter.name
-                );
-                if run_exe("nft", &[&udp_rule], 3000).await.ok {
-                    snapshot.add_firewall_rule_name(&format!("GeoShield_DNS_UDP_{}", adapter.name));
-                }
-                if run_exe("nft", &[&tcp_rule], 3000).await.ok {
-                    snapshot.add_firewall_rule_name(&format!("GeoShield_DNS_TCP_{}", adapter.name));
-                }
-            }
-        }
-
-        if block_ipv6_leak && vpn_status.connected && vpn_status.vpn_ipv6.is_none() {
+    if block_ipv6_leak && vpn_status.connected && vpn_status.vpn_ipv6.is_none() {
+        if ensure_nft_table_and_chain("dns_out").await {
             let v6_rule = format!(
                 "add rule inet {} dns_out ip6 daddr 2000::/3 drop",
                 NFT_TABLE
@@ -475,10 +452,12 @@ pub async fn enable_dns_ip_protection(
                 snapshot.add_firewall_rule_name("GeoShield_IPv6_Block_Outbound");
             }
         }
+    } else {
+        flush_nft_chain("dns_out").await;
     }
 
     let _ = run_exe("resolvectl", &["flush-caches"], 2000).await;
-    ActionResult::ok("Linux DNS & IPv6 leak protection applied (nftables).")
+    ActionResult::ok("Linux Zero-ECS DoH & IPv6 leak protection applied (normal OS DNS preserved).")
 }
 
 pub async fn disable_and_restore_dns_ip(snapshot: &mut SystemStateSnapshot, is_admin: bool) {
@@ -596,7 +575,7 @@ pub fn set_startup_with_windows(enabled: bool) {
             .unwrap_or_else(|| "geoshield".to_string());
 
         let desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=GeoShield\nComment=Privacy, Geo-Spoofing & VPN Kill Switch\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName=GeoShield\nComment=Privacy, Geo-Spoofing & VPN Kill Switch\nIcon=geoshield\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
             exe
         );
         let _ = std::fs::write(&autostart, desktop);
@@ -642,11 +621,16 @@ mod regression_tests {
     }
 
     #[test]
-    fn linux_dns_nftables_rule_exempts_root_vpn_daemons() {
-        let src = include_str!("protections_linux.rs");
+    fn linux_never_blocks_system_wide_port_53_breaking_normal_dns_resolution() {
+        let code: String = include_str!("protections_linux.rs")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .take_while(|l| !l.trim_start().starts_with("#[cfg(test)]"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            src.contains("meta skuid != 0 udp dport 53 drop"),
-            "Linux DNS nftables rule must exempt uid 0 so TUN VPN daemons never starve!"
+            !code.contains("dport 53"),
+            "Linux nftables must NEVER block port 53 system-wide!"
         );
     }
 }

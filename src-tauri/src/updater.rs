@@ -49,6 +49,97 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
     parse(latest) > parse(current)
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdatePlatform {
+    Windows,
+    Linux,
+    MacOS,
+}
+
+fn select_asset_for_platform(
+    assets: &[GithubAsset],
+    platform: UpdatePlatform,
+) -> Option<&GithubAsset> {
+    match platform {
+        UpdatePlatform::Windows => assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("GeoShield-Portable.exe"))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case("GeoShield.exe"))
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    let lo = a.name.to_lowercase();
+                    lo.ends_with(".exe") && !lo.contains("setup")
+                })
+            }),
+        UpdatePlatform::Linux => assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("GeoShield-Linux-x86_64.AppImage"))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_lowercase().ends_with(".appimage"))
+            }),
+        UpdatePlatform::MacOS => assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("GeoShield-macOS-Universal.dmg"))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_lowercase().ends_with(".dmg"))
+            }),
+    }
+}
+
+fn validate_downloaded_payload(bytes: &[u8], platform: UpdatePlatform) -> Result<(), &'static str> {
+    if bytes.len() < 500_000 {
+        return Err("Downloaded update file is too small or truncated.");
+    }
+    // Reject HTML/JSON error pages (e.g. GitHub 404/502/rate-limit) on all platforms
+    let prefix = &bytes[..bytes.len().min(64)];
+    let trimmed = std::str::from_utf8(prefix).unwrap_or("").trim_start();
+    if trimmed.starts_with("<!")
+        || trimmed.starts_with("<html")
+        || trimmed.starts_with("<HTML")
+        || trimmed.starts_with('{')
+    {
+        return Err("Downloaded payload is an HTML/JSON error page, not a binary.");
+    }
+    match platform {
+        UpdatePlatform::Windows => {
+            if bytes.get(0..2) != Some(b"MZ") {
+                return Err("Downloaded file is not a valid Windows executable.");
+            }
+        }
+        UpdatePlatform::Linux => {
+            if bytes.get(0..4) != Some(b"\x7fELF") {
+                return Err("Downloaded file is not a valid Linux AppImage binary.");
+            }
+        }
+        UpdatePlatform::MacOS => {}
+    }
+    Ok(())
+}
+
+fn current_platform() -> UpdatePlatform {
+    #[cfg(windows)]
+    {
+        UpdatePlatform::Windows
+    }
+    #[cfg(target_os = "linux")]
+    {
+        UpdatePlatform::Linux
+    }
+    #[cfg(target_os = "macos")]
+    {
+        UpdatePlatform::MacOS
+    }
+}
+
 fn make_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
@@ -141,44 +232,19 @@ pub async fn check_for_updates() -> (UpdateState, Option<PendingRelease>, Action
         return (state, None, ActionResult::ok("GeoShield is up to date."));
     }
 
-    // Select platform-appropriate standalone binary for instant atomic in-place swap:
+    // Select platform-appropriate release asset:
     // - Windows: GeoShield-Portable.exe (identical binary to NSIS Setup, zero uninstall/reinstall)
     // - Linux:   GeoShield-Linux-x86_64.AppImage
-    #[cfg(windows)]
-    let preferred_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("GeoShield-Portable.exe"))
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.eq_ignore_ascii_case("GeoShield.exe"))
-        })
-        .or_else(|| {
-            release.assets.iter().find(|a| {
-                a.name.to_lowercase().ends_with(".exe")
-                    && !a.name.to_lowercase().contains("setup")
-            })
-        });
-
-    #[cfg(not(windows))]
-    let preferred_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("GeoShield-Linux-x86_64.AppImage"))
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_lowercase().ends_with(".appimage"))
-        });
+    // - macOS:   GeoShield-macOS-Universal.dmg
+    let preferred_asset = select_asset_for_platform(&release.assets, current_platform());
 
     let Some(asset) = preferred_asset else {
         #[cfg(windows)]
         let msg = format!("v{} found, but no standalone .exe asset available.", latest);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         let msg = format!("v{} found, but no Linux .AppImage asset available.", latest);
+        #[cfg(target_os = "macos")]
+        let msg = format!("v{} found, but no macOS .dmg asset available.", latest);
         let state = UpdateState {
             status: "error".into(),
             current_version: current,
@@ -243,8 +309,10 @@ where
         .map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let dest_path = tmp_dir.join(format!("GeoShield-{}.exe", pending.version));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let dest_path = tmp_dir.join(format!("GeoShield-{}.AppImage", pending.version));
+    #[cfg(target_os = "macos")]
+    let dest_path = tmp_dir.join(format!("GeoShield-{}-macOS.dmg", pending.version));
 
     let mut file = tokio::fs::File::create(&dest_path)
         .await
@@ -268,21 +336,15 @@ where
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
 
-    // Validate downloaded executable header & sanity size (> 500 KB)
+    // Validate downloaded executable/image header & sanity size (> 500 KB, not HTML/JSON)
     let bytes = tokio::fs::read(&dest_path)
         .await
         .map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    if bytes.len() < 500_000 || bytes.get(0..2) != Some(b"MZ") {
+    if let Err(msg) = validate_downloaded_payload(&bytes, current_platform()) {
         let _ = tokio::fs::remove_file(&dest_path).await;
-        return Err("Downloaded file is not a valid Windows executable.".to_string());
+        return Err(msg.to_string());
     }
-    #[cfg(not(windows))]
-    if bytes.len() < 500_000 || bytes.get(0..4) != Some(b"\x7fELF") {
-        let _ = tokio::fs::remove_file(&dest_path).await;
-        return Err("Downloaded file is not a valid Linux AppImage binary.".to_string());
-    }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dest_path, std::fs::Permissions::from_mode(0o755));
@@ -378,7 +440,7 @@ pub fn apply_inplace_swap_and_relaunch(
 }
 
 /// Atomically swaps the running Linux AppImage in-place and relaunches it.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn apply_inplace_swap_and_relaunch(
     staged_exe: &PathBuf,
     new_version: &str,
@@ -416,6 +478,19 @@ pub fn apply_inplace_swap_and_relaunch(
     Ok(())
 }
 
+/// Mounts the downloaded macOS `.dmg` installer so the user can drag GeoShield into Applications.
+#[cfg(target_os = "macos")]
+pub fn apply_inplace_swap_and_relaunch(
+    staged_dmg: &PathBuf,
+    new_version: &str,
+) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg(staged_dmg)
+        .spawn()
+        .map_err(|e| format!("Downloaded v{} DMG, but failed to open it: {}", new_version, e))?;
+    Ok(())
+}
+
 /// Cleans up any leftover `.old` binary created by a previous in-place self-update.
 /// Retries briefly in the background in case the previous process is still finishing exit.
 pub fn cleanup_old_binary() {
@@ -423,11 +498,13 @@ pub fn cleanup_old_binary() {
     let old_path = std::env::current_exe()
         .ok()
         .map(|p| p.with_extension("exe.old"));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let old_path = std::env::var("APPIMAGE")
         .ok()
         .filter(|s| !s.is_empty())
         .map(|s| PathBuf::from(format!("{}.old", s)));
+    #[cfg(target_os = "macos")]
+    let old_path: Option<PathBuf> = None;
 
     if let Some(old_exe) = old_path {
         if old_exe.exists() {
@@ -440,5 +517,116 @@ pub fn cleanup_old_binary() {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_assets() -> Vec<GithubAsset> {
+        vec![
+            GithubAsset {
+                name: "GeoShield-Setup-2.9.0.exe".into(),
+                browser_download_url: "https://example.com/setup.exe".into(),
+                size: 4_200_000,
+            },
+            GithubAsset {
+                name: "GeoShield-Portable.exe".into(),
+                browser_download_url: "https://example.com/portable.exe".into(),
+                size: 5_600_000,
+            },
+            GithubAsset {
+                name: "GeoShield-Linux-2.9.0-amd64.deb".into(),
+                browser_download_url: "https://example.com/linux.deb".into(),
+                size: 3_000_000,
+            },
+            GithubAsset {
+                name: "GeoShield-Linux-x86_64.AppImage".into(),
+                browser_download_url: "https://example.com/linux.AppImage".into(),
+                size: 12_000_000,
+            },
+            GithubAsset {
+                name: "GeoShield-macOS-Universal.dmg".into(),
+                browser_download_url: "https://example.com/macos.dmg".into(),
+                size: 9_500_000,
+            },
+        ]
+    }
+
+    #[test]
+    fn version_comparison_handles_semver_and_prefixes() {
+        assert_eq!(normalize_version("v2.9.0"), "2.9.0");
+        assert_eq!(normalize_version(" V2.10.1 "), "2.10.1");
+        assert!(is_newer_version("2.10.0", "2.9.0"));
+        assert!(is_newer_version("3.0.0", "2.9.9"));
+        assert!(is_newer_version("2.9.1", "2.9.0"));
+        assert!(!is_newer_version("2.9.0", "2.9.0"));
+        assert!(!is_newer_version("2.8.9", "2.9.0"));
+        assert!(is_newer_version("2.9.1-rc1", "2.9.0"));
+    }
+
+    #[test]
+    fn selects_correct_asset_for_all_three_platforms() {
+        let assets = sample_assets();
+        assert_eq!(
+            select_asset_for_platform(&assets, UpdatePlatform::Windows)
+                .map(|a| a.name.as_str()),
+            Some("GeoShield-Portable.exe"),
+            "Windows auto-updater must NEVER select Setup .exe over Portable .exe"
+        );
+        assert_eq!(
+            select_asset_for_platform(&assets, UpdatePlatform::Linux)
+                .map(|a| a.name.as_str()),
+            Some("GeoShield-Linux-x86_64.AppImage"),
+            "Linux auto-updater must select AppImage, never .deb"
+        );
+        assert_eq!(
+            select_asset_for_platform(&assets, UpdatePlatform::MacOS)
+                .map(|a| a.name.as_str()),
+            Some("GeoShield-macOS-Universal.dmg")
+        );
+
+        // Windows must NOT pick Setup installer even if Portable is missing
+        let only_setup_assets = vec![GithubAsset {
+            name: assets[0].name.clone(),
+            browser_download_url: "https://example.com/setup.exe".into(),
+            size: 4_200_000,
+        }];
+        assert!(select_asset_for_platform(&only_setup_assets, UpdatePlatform::Windows).is_none());
+    }
+
+    #[test]
+    fn rejects_corrupt_truncated_and_html_error_update_payloads() {
+        let mut pe = vec![0u8; 600_000];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        assert!(validate_downloaded_payload(&pe, UpdatePlatform::Windows).is_ok());
+        assert!(validate_downloaded_payload(&pe, UpdatePlatform::Linux).is_err());
+
+        let mut elf = vec![0u8; 600_000];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        assert!(validate_downloaded_payload(&elf, UpdatePlatform::Linux).is_ok());
+        assert!(validate_downloaded_payload(&elf, UpdatePlatform::Windows).is_err());
+
+        let dmg = vec![0x78u8; 600_000];
+        assert!(validate_downloaded_payload(&dmg, UpdatePlatform::MacOS).is_ok());
+
+        // Truncated file rejected everywhere
+        assert!(validate_downloaded_payload(&pe[..1000], UpdatePlatform::Windows).is_err());
+        assert!(validate_downloaded_payload(&elf[..1000], UpdatePlatform::Linux).is_err());
+        assert!(validate_downloaded_payload(&dmg[..1000], UpdatePlatform::MacOS).is_err());
+
+        // Huge HTML 502 error page rejected even on macOS
+        let mut html = b"<!DOCTYPE html><html><body>502 Bad Gateway</body></html>".to_vec();
+        html.resize(600_000, b' ');
+        assert!(validate_downloaded_payload(&html, UpdatePlatform::MacOS).is_err());
+        assert!(validate_downloaded_payload(&html, UpdatePlatform::Windows).is_err());
+        assert!(validate_downloaded_payload(&html, UpdatePlatform::Linux).is_err());
+
+        // JSON API rate-limit body rejected
+        let mut json = br#"{"message":"API rate limit exceeded"}"#.to_vec();
+        json.resize(600_000, b' ');
+        assert!(validate_downloaded_payload(&json, UpdatePlatform::MacOS).is_err());
     }
 }

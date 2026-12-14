@@ -1,4 +1,4 @@
-name: Build Windows & Linux Release
+name: Build Windows, Linux & macOS Release
 
 on:
   push:
@@ -131,6 +131,7 @@ jobs:
           APPIMG=$(find src-tauri/target/release/bundle/appimage -name "*.AppImage" | head -n 1)
           if [ -n "$DEB" ]; then
             cp "$DEB" "release/GeoShield-Linux-${VER}-amd64.deb"
+            dpkg -c "release/GeoShield-Linux-${VER}-amd64.deb" | grep -E "icons/hicolor/.*\.png|\.desktop" || (echo "ERROR: Linux .deb missing app icons!" && exit 1)
           fi
           if [ -n "$APPIMG" ]; then
             cp "$APPIMG" "release/GeoShield-Linux-x86_64.AppImage"
@@ -147,8 +148,66 @@ jobs:
             release/GeoShield-Linux-x86_64.AppImage
           if-no-files-found: error
 
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable (Universal Apple Silicon + Intel)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install UI dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck & UI build
+        run: npm run typecheck && npm run build:ui
+
+      - name: Rust unit tests & Clippy (macOS)
+        working-directory: src-tauri
+        run: |
+          cargo test --lib
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Build GeoShield Tauri v2 macOS Universal (.dmg)
+        run: npx tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: Prepare macOS release package
+        run: |
+          mkdir -p release
+          APP=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -name "*.app" | head -n 1)
+          if [ -n "$APP" ]; then
+            test -f "$APP/Contents/Resources/icon.icns" || (echo "ERROR: macOS .app missing icon.icns!" && exit 1)
+          fi
+          DMG=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name "*.dmg" | head -n 1)
+          if [ -n "$DMG" ]; then
+            cp "$DMG" "release/GeoShield-macOS-Universal.dmg"
+          fi
+          ls -lh release/
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeoShield-macOS-Universal
+          path: release/GeoShield-macOS-Universal.dmg
+          if-no-files-found: error
+
   publish-release:
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -164,10 +223,16 @@ jobs:
           name: GeoShield-Linux-x64
           path: release-assets
 
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: GeoShield-macOS-Universal
+          path: release-assets
+
       - name: List release assets
         run: ls -lh release-assets/
 
-      - name: Publish unified GitHub Release (Windows + Linux)
+      - name: Publish unified GitHub Release (Windows + Linux + macOS)
         uses: softprops/action-gh-release@v2
         with:
           name: GeoShield ${{ github.ref_name }}
@@ -176,4 +241,5 @@ jobs:
             release-assets/GeoShield-Setup-*.exe
             release-assets/GeoShield-Linux-x86_64.AppImage
             release-assets/GeoShield-Linux-*.deb
+            release-assets/GeoShield-macOS-Universal.dmg
           generate_release_notes: true

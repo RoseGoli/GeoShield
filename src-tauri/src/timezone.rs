@@ -143,13 +143,30 @@ pub async fn get_current_windows_timezone() -> String {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub async fn get_current_windows_timezone() -> String {
     let res = run_exe("timedatectl", &["show", "-p", "Timezone", "--value"], 2500).await;
     if res.ok && !res.stdout.is_empty() {
         return res.stdout;
     }
     get_current_windows_timezone_fast().unwrap_or_else(|| "UTC".to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub async fn get_current_windows_timezone() -> String {
+    if let Some(tz) = get_current_windows_timezone_fast() {
+        return tz;
+    }
+    let res = run_exe("systemsetup", &["-gettimezone"], 2500).await;
+    if res.ok && !res.stdout.is_empty() {
+        if let Some((_, tz)) = res.stdout.split_once(':') {
+            let clean = tz.trim();
+            if !clean.is_empty() {
+                return clean.to_string();
+            }
+        }
+    }
+    "UTC".to_string()
 }
 
 /// Parses UTC offset strings like "+01:00", "-05:00", "+0330", "+05:30", "UTC+2", "(UTC+01:00) Berlin" into minutes.
@@ -1116,22 +1133,37 @@ fn is_safe_iana_tz(tz: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
 }
 
-#[cfg(not(windows))]
-fn set_linux_localtime_symlink(iana_tz: &str) -> Result<(), String> {
+#[cfg(target_os = "linux")]
+fn set_unix_localtime_symlink(iana_tz: &str) -> Result<(), String> {
     let zone_file = std::path::PathBuf::from("/usr/share/zoneinfo").join(iana_tz);
     if !zone_file.exists() {
         return Err(format!("Timezone file {:?} not found.", zone_file));
     }
     let tmp_link = std::path::Path::new("/etc/.localtime.geoshield.tmp");
     let _ = std::fs::remove_file(tmp_link);
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&zone_file, tmp_link).map_err(|e| e.to_string())?;
     std::fs::rename(tmp_link, "/etc/localtime").map_err(|e| e.to_string())?;
     let _ = std::fs::write("/etc/timezone", format!("{}\n", iana_tz));
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn set_unix_localtime_symlink(iana_tz: &str) -> Result<(), String> {
+    let zone_file = [
+        std::path::PathBuf::from("/var/db/timezone/zoneinfo").join(iana_tz),
+        std::path::PathBuf::from("/usr/share/zoneinfo").join(iana_tz),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+    .ok_or_else(|| format!("macOS timezone file for \"{}\" not found.", iana_tz))?;
+    let tmp_link = std::path::Path::new("/etc/.localtime.geoshield.tmp");
+    let _ = std::fs::remove_file(tmp_link);
+    std::os::unix::fs::symlink(&zone_file, tmp_link).map_err(|e| e.to_string())?;
+    std::fs::rename(tmp_link, "/etc/localtime").map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub async fn set_system_timezone_reliable(
     preferred_iana_tz: &str,
     _utc_offset_hint: Option<&str>,
@@ -1146,7 +1178,7 @@ pub async fn set_system_timezone_reliable(
         return Ok(iana.to_string());
     }
 
-    if set_linux_localtime_symlink(iana).is_ok() {
+    if set_unix_localtime_symlink(iana).is_ok() {
         return Ok(iana.to_string());
     }
 
@@ -1156,6 +1188,33 @@ pub async fn set_system_timezone_reliable(
         "Root privileges (pkexec/sudo) required to change Linux system timezone.".to_string()
     };
     Err(format!("Failed to set Linux timezone \"{}\": {}", iana, detail))
+}
+
+#[cfg(target_os = "macos")]
+pub async fn set_system_timezone_reliable(
+    preferred_iana_tz: &str,
+    _utc_offset_hint: Option<&str>,
+) -> Result<String, String> {
+    let iana = preferred_iana_tz.trim();
+    if !is_safe_iana_tz(iana) {
+        return Err(format!("Invalid IANA timezone \"{}\".", iana));
+    }
+
+    let res = run_exe("systemsetup", &["-settimezone", iana], 4000).await;
+    if res.ok {
+        return Ok(iana.to_string());
+    }
+
+    if set_unix_localtime_symlink(iana).is_ok() {
+        return Ok(iana.to_string());
+    }
+
+    let detail = if !res.stderr.is_empty() {
+        res.stderr
+    } else {
+        "Administrator privileges required to change macOS system timezone.".to_string()
+    };
+    Err(format!("Failed to set macOS timezone \"{}\": {}", iana, detail))
 }
 
 /// Synchronous timezone restore for shutdown/exit.
@@ -1186,7 +1245,7 @@ pub fn restore_system_timezone_sync(original_tz: &str) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn restore_system_timezone_sync(original_tz: &str) {
     let iana = original_tz.trim();
     if !is_safe_iana_tz(iana) {
@@ -1195,7 +1254,19 @@ pub fn restore_system_timezone_sync(original_tz: &str) {
     if crate::win_utils::run_exe_sync("timedatectl", &["set-timezone", iana]) {
         return;
     }
-    let _ = set_linux_localtime_symlink(iana);
+    let _ = set_unix_localtime_symlink(iana);
+}
+
+#[cfg(target_os = "macos")]
+pub fn restore_system_timezone_sync(original_tz: &str) {
+    let iana = original_tz.trim();
+    if !is_safe_iana_tz(iana) {
+        return;
+    }
+    if crate::win_utils::run_exe_sync("systemsetup", &["-settimezone", iana]) {
+        return;
+    }
+    let _ = set_unix_localtime_symlink(iana);
 }
 
 #[cfg(test)]

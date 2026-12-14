@@ -33,6 +33,7 @@ fn str_field(v: &Value, key: &str, default: &str) -> String {
 fn num_field(v: &Value, key: &str) -> f64 {
     v.get(key)
         .and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+        .filter(|n| n.is_finite())
         .unwrap_or(0.0)
 }
 
@@ -74,7 +75,10 @@ fn parse_ipwho(d: &Value) -> Option<GeoLocationInfo> {
     if d.get("success").and_then(|x| x.as_bool()) == Some(false) {
         return None;
     }
-    let ip = d.get("ip")?.as_str()?.to_string();
+    let ip = d.get("ip")?.as_str()?.trim().to_string();
+    if ip.is_empty() {
+        return None;
+    }
     let tz = d.get("timezone").unwrap_or(&Value::Null);
     let conn = d.get("connection").unwrap_or(&Value::Null);
     let iana = str_field(tz, "id", "UTC");
@@ -109,7 +113,10 @@ fn parse_realix(d: &Value) -> Option<GeoLocationInfo> {
         return None;
     }
     let result = d.get("result")?;
-    let ip = result.get("ip")?.as_str()?.to_string();
+    let ip = result.get("ip")?.as_str()?.trim().to_string();
+    if ip.is_empty() {
+        return None;
+    }
     let geo = result.get("geo").unwrap_or(&Value::Null);
     let asn_obj = result.get("asn").unwrap_or(&Value::Null);
     let iana = str_field(geo, "timezone", "UTC");
@@ -144,7 +151,10 @@ fn parse_ipapi(d: &Value) -> Option<GeoLocationInfo> {
     if d.get("error").and_then(|x| x.as_bool()) == Some(true) {
         return None;
     }
-    let ip = d.get("ip")?.as_str()?.to_string();
+    let ip = d.get("ip")?.as_str()?.trim().to_string();
+    if ip.is_empty() {
+        return None;
+    }
     let iana = str_field(d, "timezone", "UTC");
     let org = str_field(d, "org", "Unknown");
     Some(GeoLocationInfo {
@@ -171,7 +181,10 @@ fn parse_ip_api_com(d: &Value) -> Option<GeoLocationInfo> {
     if d.get("status").and_then(|x| x.as_str()) != Some("success") {
         return None;
     }
-    let ip = d.get("query")?.as_str()?.to_string();
+    let ip = d.get("query")?.as_str()?.trim().to_string();
+    if ip.is_empty() {
+        return None;
+    }
     let iana = str_field(d, "timezone", "UTC");
     let offset_sec = d.get("offset").and_then(|x| x.as_i64()).unwrap_or(0);
     let sign = if offset_sec >= 0 { '+' } else { '-' };
@@ -269,4 +282,60 @@ async fn fetch_current_geo_ip_once() -> Option<GeoLocationInfo> {
 
     let _ = ipv6_handle.await;
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn geoip_parsers_handle_all_providers_reject_errors_and_sanitize_nan_coords() {
+        // ipwho.is valid + NaN coordinate sanitized
+        let ipwho_ok = json!({
+            "success": true,
+            "ip": "1.2.3.4",
+            "country": "Germany",
+            "country_code": "de",
+            "region": "Hesse",
+            "city": "Frankfurt",
+            "latitude": "NaN",
+            "longitude": "8.6821",
+            "timezone": { "id": "Europe/Berlin", "utc": "+01:00" },
+            "connection": { "asn": 13335, "isp": "Cloudflare", "org": "Cloudflare" }
+        });
+        let info = parse_ipwho(&ipwho_ok).expect("ipwho valid");
+        assert_eq!(info.ip, "1.2.3.4");
+        assert_eq!(info.country_code, "DE");
+        assert_eq!(info.latitude, 0.0, "NaN latitude must be sanitized to finite 0.0");
+        assert!((info.longitude - 8.6821).abs() < 1e-4);
+        assert_eq!(info.asn, "AS13335");
+
+        // Error/empty responses rejected so failover continues to next provider
+        assert!(parse_ipwho(&json!({"success": false, "ip": "1.2.3.4"})).is_none());
+        assert!(parse_ipwho(&json!({"success": true, "ip": "   "})).is_none());
+        assert!(parse_realix(&json!({"ok": false})).is_none());
+        assert!(parse_ipapi(&json!({"error": true, "ip": "1.2.3.4"})).is_none());
+        assert!(parse_ip_api_com(&json!({"status": "fail", "query": "1.2.3.4"})).is_none());
+
+        // ip-api.com valid negative offset formatting
+        let ipapi_com = json!({
+            "status": "success",
+            "query": "8.8.8.8",
+            "country": "United States",
+            "countryCode": "us",
+            "regionName": "New York",
+            "city": "New York",
+            "lat": 40.7128,
+            "lon": -74.0060,
+            "timezone": "America/New_York",
+            "offset": -18000,
+            "isp": "Google",
+            "org": "Google LLC",
+            "as": "AS15169"
+        });
+        let ny = parse_ip_api_com(&ipapi_com).expect("ip-api.com valid");
+        assert_eq!(ny.utc_offset, "-05:00");
+        assert_eq!(ny.country_code, "US");
+    }
 }
