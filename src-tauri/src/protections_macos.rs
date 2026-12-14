@@ -363,12 +363,13 @@ pub async fn enable_webrtc_protection(
         .filter(|(domain, app_path)| {
             *domain == "/Library/Preferences/com.google.Chrome" || Path::new(app_path).exists()
         })
-        .map(|(domain, _)| {
-            run_exe(
+        .map(|&(domain, _)| async move {
+            let _ = run_exe(
                 "defaults",
                 &["write", domain, "WebRtcIPHandling", "-string", policy_val],
                 2500,
             )
+            .await;
         });
     let _ = join_all(webrtc_futs).await;
 
