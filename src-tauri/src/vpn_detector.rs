@@ -1035,24 +1035,25 @@ pub async fn detect_active_system_proxy() -> Option<(String, String)> {
 /// Checks if a transparent-capable VPN driver/process is present locally on the host
 /// (e.g., WireSock Virtual Adapter installed in transparent NDIS filter mode, or a running VPN client).
 pub async fn detect_local_vpn_presence() -> bool {
-    if !detect_running_vpn_processes().await.is_empty() {
-        return true;
-    }
     #[cfg(windows)]
     {
+        if !detect_running_vpn_processes().await.is_empty() {
+            return true;
+        }
         let res = run_exe("ipconfig.exe", &["/all"], 3000).await;
         if res.ok {
             let lower = res.stdout.to_lowercase();
-            if lower.contains("wiresock")
+            return lower.contains("wiresock")
                 || lower.contains("wintun")
                 || lower.contains("wireguard")
-                || lower.contains("sing-tun")
-            {
-                return true;
-            }
+                || lower.contains("sing-tun");
         }
+        false
     }
-    false
+    #[cfg(not(windows))]
+    {
+        !detect_running_vpn_processes().await.is_empty()
+    }
 }
 
 /// Pure, live-clock-independent check for whether two timezone IDs (Windows or IANA) represent
