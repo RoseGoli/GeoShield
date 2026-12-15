@@ -13,8 +13,9 @@ use crate::recovery::RecoveryScriptService;
 use crate::stun::probe_stun_servers;
 use crate::updater::{self, PendingRelease};
 use crate::vpn_detector::{
-    collect_sanitized_interface_dump, detect_running_vpn_processes, detect_system_proxy_summary,
-    detect_vpn_status, try_detect_vpn_status,
+    apply_transparent_vpn_overlay, collect_sanitized_interface_dump, detect_local_vpn_presence,
+    detect_running_vpn_processes, detect_system_proxy_summary, detect_vpn_status,
+    is_known_vpn_or_datacenter_isp, try_detect_vpn_status,
 };
 use crate::win_utils::is_administrator;
 use std::collections::VecDeque;
@@ -42,6 +43,9 @@ pub struct InnerState {
     pub logs: VecDeque<LogEntry>,
     pub last_vpn_connected: bool,
     pub last_vpn_ip: Option<String>,
+    pub baseline_isp_geo: Option<GeoLocationInfo>,
+    pub original_os_timezone: Option<String>,
+    pub pending_geo_resync: bool,
     pub bridge: LocalBridgeServer,
     pub is_restoring_on_exit: bool,
 }
@@ -122,6 +126,9 @@ impl Coordinator {
             logs: VecDeque::with_capacity(MAX_LOGS),
             last_vpn_connected: false,
             last_vpn_ip: None,
+            baseline_isp_geo: None,
+            original_os_timezone: None,
+            pending_geo_resync: false,
             bridge: LocalBridgeServer::new(initial_payload),
             is_restoring_on_exit: false,
         };
@@ -394,6 +401,36 @@ impl Coordinator {
             st.bridge.start(bridge_port).await;
         }
 
+        // Capture the user's true original OS timezone before GeoShield ever modifies it
+        // (or inherit from an existing snapshot after an unclean restart).
+        {
+            let snap_tz = {
+                self.state
+                    .lock()
+                    .await
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.original_windows_timezone.clone())
+            };
+            let orig_tz = match snap_tz {
+                Some(t) if !t.trim().is_empty() && !t.eq_ignore_ascii_case("Unknown") => Some(t),
+                _ => {
+                    let cur = protections::get_current_windows_timezone().await;
+                    if !cur.trim().is_empty() && !cur.eq_ignore_ascii_case("Unknown") {
+                        Some(cur)
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(tz) = orig_tz {
+                let mut st = self.state.lock().await;
+                if st.original_os_timezone.is_none() {
+                    st.original_os_timezone = Some(tz);
+                }
+            }
+        }
+
         let protection_enabled = { self.state.lock().await.settings.protection_enabled };
         let _ = self.refresh_all(protection_enabled).await;
 
@@ -452,6 +489,77 @@ impl Coordinator {
         }
     }
 
+    /// Pure helper: checks whether `current_geo` is identical to the pre-VPN residential ISP
+    /// baseline so a transient GeoIP timeout during tunnel startup NEVER poisons location sync
+    /// with the user's real ISP city/country.
+    pub fn is_stale_baseline_geo(
+        current_geo: Option<&GeoLocationInfo>,
+        baseline_isp_geo: Option<&GeoLocationInfo>,
+    ) -> bool {
+        match (current_geo, baseline_isp_geo) {
+            (Some(cur), Some(base)) => cur.ip == base.ip,
+            _ => false,
+        }
+    }
+
+    async fn get_original_os_timezone(&self) -> Option<String> {
+        let existing = {
+            let st = self.state.lock().await;
+            st.snapshot
+                .as_ref()
+                .and_then(|s| s.original_windows_timezone.clone())
+                .or_else(|| st.original_os_timezone.clone())
+        };
+        if existing.is_some() {
+            return existing;
+        }
+        let cur = protections::get_current_windows_timezone().await;
+        if !cur.trim().is_empty() && !cur.eq_ignore_ascii_case("Unknown") {
+            let mut st = self.state.lock().await;
+            st.original_os_timezone = Some(cur.clone());
+            Some(cur)
+        } else {
+            None
+        }
+    }
+
+    async fn reconcile_vpn_with_geo(
+        &self,
+        mut vpn: VpnStatus,
+        geo: Option<&GeoLocationInfo>,
+    ) -> VpnStatus {
+        if vpn.connected {
+            return vpn;
+        }
+        let orig_tz = self.get_original_os_timezone().await;
+        let baseline = { self.state.lock().await.baseline_isp_geo.clone() };
+        let local_presence = if geo.is_some() {
+            detect_local_vpn_presence().await
+        } else {
+            false
+        };
+
+        let promoted = apply_transparent_vpn_overlay(
+            &mut vpn,
+            geo,
+            baseline.as_ref(),
+            orig_tz.as_deref(),
+            local_presence,
+        );
+
+        // If STILL genuinely non-VPN and the ISP is not a datacenter/VPN org,
+        // record/refresh the user's residential ISP baseline for future shift detection.
+        if !promoted {
+            if let Some(g) = geo {
+                if !is_known_vpn_or_datacenter_isp(&g.isp, &g.org) {
+                    let mut st = self.state.lock().await;
+                    st.baseline_isp_geo = Some(g.clone());
+                }
+            }
+        }
+        vpn
+    }
+
     async fn vpn_watch_loop(self: Arc<Self>) {
         let mut ticks: u64 = 0;
         let mut last_phys_sig = String::new();
@@ -462,7 +570,19 @@ impl Coordinator {
             tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
             ticks += 1;
 
-            let (enabled, auto_mode, ks_enabled, is_busy, poll_secs, was_connected, prev_ks) = {
+            let (
+                enabled,
+                auto_mode,
+                ks_enabled,
+                is_busy,
+                poll_secs,
+                was_connected,
+                prev_ks,
+                prev_mode,
+                prev_adapter_name,
+                prev_adapter_desc,
+                pending_geo_resync,
+            ) = {
                 let st = self.state.lock().await;
                 (
                     st.settings.protection_enabled,
@@ -472,6 +592,10 @@ impl Coordinator {
                     st.settings.poll_interval_seconds.max(15),
                     st.last_vpn_connected,
                     st.kill_switch_engaged,
+                    st.vpn_status.detection_mode.clone(),
+                    st.vpn_status.adapter_name.clone(),
+                    st.vpn_status.adapter_description.clone(),
+                    st.pending_geo_resync,
                 )
             };
 
@@ -484,11 +608,22 @@ impl Coordinator {
             let Ok(mut vpn) = try_detect_vpn_status().await else {
                 continue;
             };
+
+            // If a Transparent/Upstream VPN (e.g. WireSock NDIS filter or Router/Hotspot VPN)
+            // is active and no local TUN/Proxy exists, preserve its connected state across fast
+            // 4-second adapter ticks and verify it cleanly on the periodic GeoIP poll below!
+            if !vpn.connected && prev_mode == "transparent" {
+                vpn.connected = true;
+                vpn.detection_mode = "transparent".to_string();
+                vpn.adapter_name = prev_adapter_name.clone();
+                vpn.adapter_description = prev_adapter_desc.clone();
+            }
+
             let mut now_connected = vpn.connected;
 
-            // 2-step confirmation debounce before declaring a VPN drop:
+            // 2-step confirmation debounce before declaring a TUN/Proxy VPN drop:
             // prevents false-positive Kill Switch triggers during brief 1s VPN tunnel rekeys!
-            if enabled && was_connected && !now_connected {
+            if enabled && was_connected && !now_connected && prev_mode != "transparent" {
                 tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                 match try_detect_vpn_status().await {
                     Ok(confirm_vpn) => {
@@ -522,6 +657,8 @@ impl Coordinator {
                 let _ = self.unlock_kill_switch().await;
                 last_phys_sig = cur_phys_sig;
                 if enabled {
+                    // Brief settle delay so newly mounted TUN/proxy routes finish binding before GeoIP
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
                     let _ = self.refresh_all(true).await;
                 } else {
                     self.emit_state().await;
@@ -580,7 +717,7 @@ impl Coordinator {
                 continue;
             }
 
-            // VPN transitioned from disconnected -> connected!
+            // VPN transitioned from disconnected -> connected (TUN or System Proxy)!
             if !was_connected && now_connected {
                 self.add_log(
                     LogSeverity::Success,
@@ -593,6 +730,8 @@ impl Coordinator {
                 .await;
                 last_phys_sig = cur_phys_sig;
                 if enabled {
+                    // Let fresh Wintun/sing-tun routes & tunnel DNS settle before first GeoIP probe
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
                     let _ = self.refresh_all(true).await;
                 } else {
                     self.emit_state().await;
@@ -622,50 +761,192 @@ impl Coordinator {
                 last_phys_sig = cur_phys_sig;
             }
 
-            // Periodic GeoIP/IP-change check (every ~16s when connected so VPN server switches sync fast!)
+            // Periodic GeoIP check (every ~16s — or immediately on the next tick when a fresh VPN
+            // tunnel's initial GeoIP timed out!). Also runs while waiting for a VPN so Transparent
+            // (WireSock NDIS/WFP) and Upstream (Router/Hotspot) VPNs auto-detect seamlessly!
             let effective_poll = poll_secs.min(16);
-            if ticks * 4 >= effective_poll {
+            let tick_seconds = if ks_active_now { ticks * 2 } else { ticks * 4 };
+            let should_poll_geo = pending_geo_resync || tick_seconds >= effective_poll;
+            if should_poll_geo {
                 ticks = 0;
-                if enabled && auto_mode && now_connected {
+                if enabled && auto_mode {
                     if let Some(geo) = fetch_current_geo_ip().await {
-                        let (ip_changed, scope) = {
-                            let st = self.state.lock().await;
-                            let changed = st.last_vpn_ip.as_deref() != Some(geo.ip.as_str());
-                            let sc = Self::classify_geo_ip_change(st.geo_ip.as_ref(), &geo);
-                            (changed, sc)
-                        };
-                        if ip_changed {
-                            match scope {
-                                GeoResyncScope::None => {
-                                    // Dual-stack IPv4<->IPv6 or same-city VPN pool flip:
-                                    // update displayed IP quietly with ZERO firewall / DNS churn!
-                                    let mut st = self.state.lock().await;
-                                    st.last_vpn_ip = Some(geo.ip.clone());
-                                    st.geo_ip = Some(geo);
-                                    drop(st);
-                                    self.emit_state().await;
-                                }
-                                GeoResyncScope::LocationOnly => {
-                                    self.add_log(
-                                        LogSeverity::Info,
-                                        "GeoIP",
-                                        format!(
-                                            "VPN location changed to {} ({}, {}). Syncing timezone & location.",
-                                            geo.ip, geo.city, geo.country_code
-                                        ),
-                                    )
-                                    .await;
-                                    {
+                        {
+                            let mut st = self.state.lock().await;
+                            st.pending_geo_resync = false;
+                        }
+
+                        if vpn.detection_mode == "tunnel" || vpn.detection_mode == "proxy" {
+                            let (ip_changed, scope, missing_target) = {
+                                let st = self.state.lock().await;
+                                let changed = st.last_vpn_ip.as_deref() != Some(geo.ip.as_str());
+                                let sc = Self::classify_geo_ip_change(st.geo_ip.as_ref(), &geo);
+                                (changed, sc, st.active_target.is_none())
+                            };
+                            if missing_target || ip_changed {
+                                match if missing_target {
+                                    GeoResyncScope::LocationOnly
+                                } else {
+                                    scope
+                                } {
+                                    GeoResyncScope::None => {
+                                        // Dual-stack IPv4<->IPv6 or same-city VPN pool flip:
+                                        // update displayed IP quietly with ZERO firewall / DNS churn!
                                         let mut st = self.state.lock().await;
                                         st.last_vpn_ip = Some(geo.ip.clone());
                                         st.geo_ip = Some(geo);
+                                        drop(st);
+                                        self.emit_state().await;
+                                    }
+                                    GeoResyncScope::LocationOnly => {
+                                        self.add_log(
+                                            LogSeverity::Info,
+                                            "GeoIP",
+                                            format!(
+                                                "VPN location synced to {} ({}, {} | {}). Updating timezone & location.",
+                                                geo.ip, geo.city, geo.country_code, geo.iana_timezone
+                                            ),
+                                        )
+                                        .await;
+                                        {
+                                            let mut st = self.state.lock().await;
+                                            st.last_vpn_ip = Some(geo.ip.clone());
+                                            st.geo_ip = Some(geo);
+                                            st.leak_report.stun_result = None;
+                                        }
+                                        // Lightweight location-only sync: updates TZ/GeoID/Locale/Bridge
+                                        // WITHOUT tearing down firewall rules or flushing DNS!
+                                        let _ = self.sync_location_and_timezone_only().await;
+                                        let _ = self.run_leak_test().await;
+                                    }
+                                }
+                            }
+                        } else {
+                            // No local TUN and no OS System Proxy: evaluate Layer-3 Transparent / Upstream VPN!
+                            let mut fresh_base = vpn.clone();
+                            fresh_base.connected = false;
+                            fresh_base.detection_mode = "none".to_string();
+                            fresh_base.adapter_name = None;
+                            fresh_base.adapter_description = None;
+
+                            let evaluated = self.reconcile_vpn_with_geo(fresh_base, Some(&geo)).await;
+                            let was_transparent = vpn.detection_mode == "transparent";
+
+                            if evaluated.connected && !was_transparent {
+                                // Transparent / Upstream VPN just came online!
+                                self.add_log(
+                                    LogSeverity::Success,
+                                    "VPN",
+                                    format!(
+                                        "VPN connected ({}) — {} ({}, {} | {}). Syncing shields.",
+                                        evaluated.adapter_name.as_deref().unwrap_or("Transparent VPN"),
+                                        geo.ip,
+                                        geo.city,
+                                        geo.country_code,
+                                        geo.iana_timezone
+                                    ),
+                                )
+                                .await;
+                                {
+                                    let mut st = self.state.lock().await;
+                                    st.vpn_status = evaluated.clone();
+                                    st.last_vpn_connected = true;
+                                    st.last_vpn_ip = Some(geo.ip.clone());
+                                    st.geo_ip = Some(geo);
+                                    st.leak_report.stun_result = None;
+                                }
+                                if prev_ks {
+                                    let _ = self.unlock_kill_switch().await;
+                                }
+                                let _ = self.apply_all_active_protections().await;
+                                let _ = self.run_leak_test().await;
+                            } else if !evaluated.connected && was_transparent {
+                                // Transparent / Upstream VPN dropped back to real residential ISP!
+                                {
+                                    let mut st = self.state.lock().await;
+                                    st.vpn_status = evaluated.clone();
+                                    st.last_vpn_connected = false;
+                                    st.last_vpn_ip = Some(geo.ip.clone());
+                                    st.geo_ip = Some(geo);
+                                    st.waiting_for_vpn = true;
+                                    st.active_target = None;
+                                }
+                                if ks_enabled && !prev_ks {
+                                    self.add_log(
+                                        LogSeverity::Error,
+                                        "KillSwitch",
+                                        "Transparent/Upstream VPN dropped (real ISP IP detected)! Engaging Kill Switch.",
+                                    )
+                                    .await;
+                                    let _ops = self.ops_lock.lock().await;
+                                    let mut snap = self.ensure_snapshot().await;
+                                    let is_admin = { self.state.lock().await.is_admin };
+                                    let res = protections::engage_kill_switch(
+                                        &evaluated,
+                                        is_admin,
+                                        &mut snap,
+                                    )
+                                    .await;
+                                    if res.ok {
+                                        self.save_snapshot_sync(&snap);
+                                        self.recovery.write_and_arm(&snap, is_admin);
+                                        let mut st = self.state.lock().await;
+                                        st.snapshot = Some(snap);
+                                        st.kill_switch_engaged = true;
+                                        st.kill_switch_reason = Some(
+                                            "Transparent/Upstream VPN disconnected".to_string(),
+                                        );
+                                    }
+                                } else {
+                                    self.add_log(
+                                        LogSeverity::Warn,
+                                        "VPN",
+                                        "Transparent/Upstream VPN disconnected — waiting for VPN.",
+                                    )
+                                    .await;
+                                }
+                                self.sync_bridge_payload().await;
+                                self.refresh_fast_leak_vectors().await;
+                                self.emit_state().await;
+                            } else if evaluated.connected && was_transparent {
+                                // Still on transparent/upstream VPN: check if exit server/city changed
+                                let (ip_changed, scope) = {
+                                    let st = self.state.lock().await;
+                                    let changed =
+                                        st.last_vpn_ip.as_deref() != Some(geo.ip.as_str());
+                                    let sc = Self::classify_geo_ip_change(st.geo_ip.as_ref(), &geo);
+                                    (changed, sc)
+                                };
+                                if ip_changed {
+                                    let mut st = self.state.lock().await;
+                                    st.vpn_status = evaluated;
+                                    st.last_vpn_ip = Some(geo.ip.clone());
+                                    st.geo_ip = Some(geo.clone());
+                                    if scope == GeoResyncScope::LocationOnly {
                                         st.leak_report.stun_result = None;
                                     }
-                                    // Lightweight location-only sync: updates TZ/GeoID/Locale/Bridge
-                                    // WITHOUT tearing down firewall rules or flushing DNS!
-                                    let _ = self.sync_location_and_timezone_only().await;
-                                    let _ = self.run_leak_test().await;
+                                    drop(st);
+                                    if scope == GeoResyncScope::LocationOnly {
+                                        self.add_log(
+                                            LogSeverity::Info,
+                                            "GeoIP",
+                                            format!(
+                                                "VPN location changed to {} ({}, {}). Syncing timezone & location.",
+                                                geo.ip, geo.city, geo.country_code
+                                            ),
+                                        )
+                                        .await;
+                                        let _ = self.sync_location_and_timezone_only().await;
+                                        let _ = self.run_leak_test().await;
+                                    } else {
+                                        self.emit_state().await;
+                                    }
                                 }
+                            } else {
+                                // Still genuinely non-VPN: quietly keep displayed GeoIP fresh
+                                let mut st = self.state.lock().await;
+                                st.last_vpn_ip = Some(geo.ip.clone());
+                                st.geo_ip = Some(geo);
                             }
                         }
                     }
@@ -681,8 +962,10 @@ impl Coordinator {
         }
         self.emit_state().await;
 
-        let (vpn, geo) = tokio::join!(detect_vpn_status(), fetch_current_geo_ip());
+        let (raw_vpn, geo) = tokio::join!(detect_vpn_status(), fetch_current_geo_ip());
+        let vpn = self.reconcile_vpn_with_geo(raw_vpn, geo.as_ref()).await;
 
+        let mut skipped_stale_geo = false;
         {
             let mut st = self.state.lock().await;
             st.vpn_status = vpn.clone();
@@ -691,8 +974,17 @@ impl Coordinator {
                 let ip_changed = st.last_vpn_ip.as_deref() != Some(g.ip.as_str());
                 st.last_vpn_ip = Some(g.ip.clone());
                 st.geo_ip = Some(g.clone());
+                st.pending_geo_resync = false;
                 if ip_changed {
                     st.leak_report.stun_result = None;
+                }
+            } else if vpn.connected && st.settings.auto_mode {
+                // GeoIP timed out while VPN is active (e.g. fresh TUN route still warming up).
+                // NEVER poison active_target with the stale pre-VPN residential ISP GeoIP!
+                st.pending_geo_resync = true;
+                if Self::is_stale_baseline_geo(st.geo_ip.as_ref(), st.baseline_isp_geo.as_ref()) {
+                    st.geo_ip = None;
+                    skipped_stale_geo = true;
                 }
             }
             st.active_target = Self::resolve_target(&st.settings, st.geo_ip.as_ref());
@@ -704,7 +996,8 @@ impl Coordinator {
                 LogSeverity::Info,
                 "VPN",
                 format!(
-                    "Detected VPN adapter \"{}\" ({}) | IPv4={} | {} total adapter(s).",
+                    "Detected VPN [{}] \"{}\" ({}) | IPv4={} | {} total adapter(s).",
+                    vpn.detection_mode,
                     vpn.adapter_name.as_deref().unwrap_or("unknown"),
                     vpn.adapter_description.as_deref().unwrap_or("—"),
                     vpn.vpn_ipv4.as_deref().unwrap_or("none"),
@@ -744,6 +1037,13 @@ impl Coordinator {
                     "Detected IP {} ({}, {} | {}) via {}.",
                     g.ip, g.city, g.country_code, g.iana_timezone, g.provider
                 ),
+            )
+            .await;
+        } else if skipped_stale_geo {
+            self.add_log(
+                LogSeverity::Warn,
+                "GeoIP",
+                "GeoIP lookup timed out while VPN tunnel warmed up — skipped stale pre-VPN IP and retrying automatically.",
             )
             .await;
         }
@@ -1065,6 +1365,14 @@ impl Coordinator {
             ActionResult::needs_admin("Partial protection active — Run as Admin for Firewall & Timezone.")
         } else if let Some(err_msg) = tz_error {
             ActionResult::err(err_msg)
+        } else if target.is_none() && settings.auto_mode {
+            self.add_log(
+                LogSeverity::Warn,
+                "GeoIP",
+                "VPN active — network shields applied; waiting for fresh GeoIP to sync timezone & location.",
+            )
+            .await;
+            ActionResult::ok("Protected (Syncing GeoIP...)")
         } else {
             let loc_label = target
                 .as_ref()
@@ -1091,15 +1399,58 @@ impl Coordinator {
 
         let res = if enabled {
             self.add_log(LogSeverity::Info, "Shield", "Enabling GeoShield protection...").await;
-            let (vpn, geo) = tokio::join!(detect_vpn_status(), fetch_current_geo_ip());
+            let (raw_vpn, geo) = tokio::join!(detect_vpn_status(), fetch_current_geo_ip());
+            let vpn = self.reconcile_vpn_with_geo(raw_vpn, geo.as_ref()).await;
+            let mut skipped_stale_geo = false;
             {
                 let mut st = self.state.lock().await;
-                st.vpn_status = vpn;
+                st.vpn_status = vpn.clone();
                 st.last_vpn_connected = st.vpn_status.connected;
-                if let Some(g) = geo {
+                if let Some(ref g) = geo {
                     st.last_vpn_ip = Some(g.ip.clone());
-                    st.geo_ip = Some(g);
+                    st.geo_ip = Some(g.clone());
+                    st.pending_geo_resync = false;
+                } else if vpn.connected && st.settings.auto_mode {
+                    st.pending_geo_resync = true;
+                    if Self::is_stale_baseline_geo(
+                        st.geo_ip.as_ref(),
+                        st.baseline_isp_geo.as_ref(),
+                    ) {
+                        st.geo_ip = None;
+                        skipped_stale_geo = true;
+                    }
                 }
+            }
+            if vpn.connected {
+                self.add_log(
+                    LogSeverity::Info,
+                    "VPN",
+                    format!(
+                        "Detected VPN [{}] \"{}\" ({}).",
+                        vpn.detection_mode,
+                        vpn.adapter_name.as_deref().unwrap_or("unknown"),
+                        vpn.adapter_description.as_deref().unwrap_or("—"),
+                    ),
+                )
+                .await;
+            }
+            if let Some(ref g) = geo {
+                self.add_log(
+                    LogSeverity::Info,
+                    "GeoIP",
+                    format!(
+                        "Detected IP {} ({}, {} | {}) via {}.",
+                        g.ip, g.city, g.country_code, g.iana_timezone, g.provider
+                    ),
+                )
+                .await;
+            } else if skipped_stale_geo {
+                self.add_log(
+                    LogSeverity::Warn,
+                    "GeoIP",
+                    "GeoIP lookup timed out while VPN tunnel warmed up — skipped stale pre-VPN IP and retrying automatically.",
+                )
+                .await;
             }
             self.apply_all_active_protections().await
         } else {
@@ -1906,13 +2257,40 @@ impl Coordinator {
 
     pub async fn export_logs(&self) -> ActionResult {
         // Collect live diagnostic data concurrently so the exported report is 100% self-contained
-        let (live_vpn, vpn_procs, raw_ifaces, live_fw, sys_tz) = tokio::join!(
+        let (raw_live_vpn, vpn_procs, raw_ifaces, live_fw, sys_tz) = tokio::join!(
             detect_vpn_status(),
             detect_running_vpn_processes(),
             collect_sanitized_interface_dump(),
             Self::query_live_geoshield_firewall_rules(),
             protections::get_current_windows_timezone(),
         );
+        let (cached_geo, cached_baseline, orig_tz) = {
+            let st = self.state.lock().await;
+            (
+                st.geo_ip.clone(),
+                st.baseline_isp_geo.clone(),
+                st.snapshot
+                    .as_ref()
+                    .and_then(|s| s.original_windows_timezone.clone())
+                    .or_else(|| st.original_os_timezone.clone()),
+            )
+        };
+        let mut live_vpn = raw_live_vpn;
+        if !live_vpn.connected {
+            let lower_dump = raw_ifaces.to_lowercase();
+            let local_presence = !vpn_procs.is_empty()
+                || lower_dump.contains("wiresock")
+                || lower_dump.contains("wintun")
+                || lower_dump.contains("wireguard")
+                || lower_dump.contains("sing-tun");
+            apply_transparent_vpn_overlay(
+                &mut live_vpn,
+                cached_geo.as_ref(),
+                cached_baseline.as_ref(),
+                orig_tz.as_deref(),
+                local_presence,
+            );
+        }
         let sys_proxy = detect_system_proxy_summary();
         let sys_geo = protections::get_current_geo_id();
         let sys_loc = protections::get_current_locale();
@@ -2006,7 +2384,7 @@ impl Coordinator {
                     "GeoIP       : {}\r\n",
                     "Target      : {}\r\n",
                     "\r\n--- VPN Detection & Network Diagnostics ---\r\n",
-                    "VPN Status  : connected={} | adapter=\"{}\" | desc=\"{}\" | vpn_ipv4={} | vpn_ipv6={} | vpn_dns=[{}]\r\n",
+                    "VPN Status  : connected={} | mode={} | adapter=\"{}\" | desc=\"{}\" | vpn_ipv4={} | vpn_ipv6={} | vpn_dns=[{}]\r\n",
                     "SystemProxy : {}\r\n",
                     "VPN Procs   : {}\r\n",
                     "Parsed Adapters ({}):\r\n{}\r\n",
@@ -2048,6 +2426,7 @@ impl Coordinator {
                 geo_line,
                 target_line,
                 live_vpn.connected,
+                live_vpn.detection_mode,
                 live_vpn.adapter_name.as_deref().unwrap_or("none"),
                 live_vpn.adapter_description.as_deref().unwrap_or("none"),
                 live_vpn.vpn_ipv4.as_deref().unwrap_or("none"),
@@ -2229,6 +2608,16 @@ mod tests {
         assert!(!Coordinator::should_auto_unlock_kill_switch(true, false));
         assert!(!Coordinator::should_auto_unlock_kill_switch(false, true));
         assert!(!Coordinator::should_auto_unlock_kill_switch(false, false));
+    }
+
+    #[test]
+    fn stale_pre_vpn_baseline_geo_is_detected_and_never_poisons_sync() {
+        let ir = sample_geo("86.55.234.67", "Tehran", "IR", "Asia/Tehran");
+        let de = sample_geo("202.78.173.36", "Eschborn", "DE", "Europe/Berlin");
+        assert!(Coordinator::is_stale_baseline_geo(Some(&ir), Some(&ir)));
+        assert!(!Coordinator::is_stale_baseline_geo(Some(&de), Some(&ir)));
+        assert!(!Coordinator::is_stale_baseline_geo(None, Some(&ir)));
+        assert!(!Coordinator::is_stale_baseline_geo(Some(&de), None));
     }
 
     #[tokio::test]

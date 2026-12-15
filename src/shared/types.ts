@@ -61,6 +61,7 @@ export interface NetworkAdapterSummary {
 
 export interface VpnStatus {
   connected: boolean;
+  detectionMode?: 'tunnel' | 'proxy' | 'transparent' | 'none';
   adapterName: string | null;
   adapterDescription: string | null;
   vpnIpv4: string | null;

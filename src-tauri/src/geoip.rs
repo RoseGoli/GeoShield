@@ -252,12 +252,13 @@ fn parse_freeipapi(d: &Value) -> Option<GeoLocationInfo> {
 }
 
 pub async fn fetch_current_geo_ip() -> Option<GeoLocationInfo> {
-    if let Some(info) = fetch_current_geo_ip_once().await {
+    if let Some(info) = fetch_current_geo_ip_once(true, 4000).await {
         return Some(info);
     }
-    // Brief retry in case the VPN tunnel just finished switching routes
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    fetch_current_geo_ip_once().await
+    // Brief retry in case the VPN tunnel just finished switching routes; also relax forced
+    // IPv4 local_address bind so IPv6-localhost proxies and unusual TUN stacks succeed cleanly.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    fetch_current_geo_ip_once(false, 4500).await
 }
 
 type GeoParser = fn(&Value) -> Option<GeoLocationInfo>;
@@ -276,8 +277,12 @@ async fn race_geoip_batch(
     futures_util::future::select_ok(futs).await.ok().map(|(info, _)| info)
 }
 
-async fn fetch_current_geo_ip_once() -> Option<GeoLocationInfo> {
-    let client = make_ipv4_client(2500)?;
+async fn fetch_current_geo_ip_once(prefer_ipv4: bool, timeout_ms: u64) -> Option<GeoLocationInfo> {
+    let client = if prefer_ipv4 {
+        make_ipv4_client(timeout_ms)?
+    } else {
+        make_client(timeout_ms)?
+    };
     let ipv6_handle = tokio::spawn(detect_public_ipv6());
 
     // Wave 1: race the two fastest primary GeoIP providers concurrently

@@ -90,6 +90,11 @@ pub struct NetworkAdapterSummary {
 #[serde(rename_all = "camelCase")]
 pub struct VpnStatus {
     pub connected: bool,
+    /// `"tunnel"` (TUN/TAP/WireGuard/OpenVPN/Wintun/UTUN), `"proxy"` (active OS System Proxy),
+    /// `"transparent"` (NDIS/WFP transparent VPN like WireSock or upstream router/hotspot VPN),
+    /// or `"none"`.
+    #[serde(default = "default_detection_mode")]
+    pub detection_mode: String,
     pub adapter_name: Option<String>,
     pub adapter_description: Option<String>,
     pub vpn_ipv4: Option<String>,
@@ -101,10 +106,15 @@ pub struct VpnStatus {
     pub checked_at: String,
 }
 
+fn default_detection_mode() -> String {
+    "none".to_string()
+}
+
 impl Default for VpnStatus {
     fn default() -> Self {
         Self {
             connected: false,
+            detection_mode: "none".to_string(),
             adapter_name: None,
             adapter_description: None,
             vpn_ipv4: None,

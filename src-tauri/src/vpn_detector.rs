@@ -1,8 +1,9 @@
-use crate::models::{NetworkAdapterSummary, VpnStatus};
+use crate::models::{GeoLocationInfo, NetworkAdapterSummary, VpnStatus};
 use crate::win_utils::run_exe;
 
 const VPN_KEYWORDS: &[&str] = &[
     "wireguard",
+    "wiresock",
     "wintun",
     "openvpn",
     "tap-windows",
@@ -40,9 +41,12 @@ const VPN_KEYWORDS: &[&str] = &[
     "wan miniport",
     "v2ray",
     "v2raytun",
+    "v2rayn",
     "v2box",
     "sing-box",
     "singbox",
+    "sing-tun",
+    "singtun",
     "throne",
     "clash",
     "flclash",
@@ -60,6 +64,20 @@ const VPN_KEYWORDS: &[&str] = &[
     "psiphon",
     "lantern",
     "amnezia",
+    "amneziawg",
+    "netch",
+    "tun2socks",
+    "tun2proxy",
+    "hysteria",
+    "tuic",
+    "juicity",
+    "geph",
+    "pritunl",
+    "viscosity",
+    "ipvanish",
+    "vyprvpn",
+    "strongvpn",
+    "hide.me",
     "xray",
     "outline",
     "adguard",
@@ -360,7 +378,16 @@ pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
     }
 
     let all_adapters = parse_ipconfig_all(&res.stdout);
-    Ok(finalize_vpn_status(all_adapters, now))
+    let mut status = finalize_vpn_status(all_adapters, now);
+    if !status.connected {
+        if let Some((label, desc)) = detect_active_system_proxy().await {
+            status.connected = true;
+            status.detection_mode = "proxy".to_string();
+            status.adapter_name = Some(label);
+            status.adapter_description = Some(desc);
+        }
+    }
+    Ok(status)
 }
 
 #[cfg(windows)]
@@ -492,7 +519,16 @@ pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
 
     let system_dns = read_linux_resolv_dns();
     let all_adapters = parse_linux_ip_addr_json(&res.stdout, &system_dns)?;
-    Ok(finalize_vpn_status(all_adapters, now))
+    let mut status = finalize_vpn_status(all_adapters, now);
+    if !status.connected {
+        if let Some((label, desc)) = detect_active_system_proxy().await {
+            status.connected = true;
+            status.detection_mode = "proxy".to_string();
+            status.adapter_name = Some(label);
+            status.adapter_description = Some(desc);
+        }
+    }
+    Ok(status)
 }
 
 #[cfg(target_os = "macos")]
@@ -634,7 +670,16 @@ pub async fn try_detect_vpn_status() -> Result<VpnStatus, String> {
 
     let system_dns = read_macos_dns_servers().await;
     let all_adapters = parse_macos_ifconfig(&res.stdout, &system_dns);
-    Ok(finalize_vpn_status(all_adapters, now))
+    let mut status = finalize_vpn_status(all_adapters, now);
+    if !status.connected {
+        if let Some((label, desc)) = detect_active_system_proxy().await {
+            status.connected = true;
+            status.detection_mode = "proxy".to_string();
+            status.adapter_name = Some(label);
+            status.adapter_description = Some(desc);
+        }
+    }
+    Ok(status)
 }
 
 #[cfg(not(windows))]
@@ -663,6 +708,11 @@ fn finalize_vpn_status(all_adapters: Vec<NetworkAdapterSummary>, now: String) ->
 
     VpnStatus {
         connected: active_vpn.is_some(),
+        detection_mode: if active_vpn.is_some() {
+            "tunnel".to_string()
+        } else {
+            "none".to_string()
+        },
         adapter_name: active_vpn.as_ref().map(|a| a.name.clone()),
         adapter_description: active_vpn.as_ref().map(|a| a.description.clone()),
         vpn_ipv4: active_vpn.as_ref().and_then(|a| a.ipv4_addresses.first().cloned()),
@@ -681,6 +731,7 @@ fn finalize_vpn_status(all_adapters: Vec<NetworkAdapterSummary>, now: String) ->
 /// Known VPN / Proxy process names (used ONLY for privacy-safe diagnostic reports — never logs unrelated apps).
 const DIAGNOSTIC_VPN_PROCESS_KEYWORDS: &[&str] = &[
     "v2ray",
+    "v2rayn",
     "xray",
     "sing-box",
     "singbox",
@@ -698,6 +749,7 @@ const DIAGNOSTIC_VPN_PROCESS_KEYWORDS: &[&str] = &[
     "psiphon",
     "lantern",
     "wireguard",
+    "wiresock",
     "openvpn",
     "proton",
     "mullvad",
@@ -711,11 +763,24 @@ const DIAGNOSTIC_VPN_PROCESS_KEYWORDS: &[&str] = &[
     "zerotier",
     "outline",
     "amnezia",
+    "amneziawg",
+    "netch",
+    "proxifier",
     "adguard",
     "shadowsocks",
     "ss-local",
     "trojan",
     "tun2socks",
+    "tun2proxy",
+    "hysteria",
+    "tuic",
+    "juicity",
+    "geph",
+    "pritunl",
+    "viscosity",
+    "snowflake",
+    "gost",
+    "naive",
     "anyconnect",
     "forticlient",
     "globalprotect",
@@ -724,6 +789,395 @@ const DIAGNOSTIC_VPN_PROCESS_KEYWORDS: &[&str] = &[
     "hotspot",
     "netbird",
 ];
+
+/// Well-known cloud / VPS / datacenter / commercial VPN ISP & ASN organization keywords.
+/// Carefully excludes generic residential telecom terms so home ISPs NEVER false-positive.
+const VPN_OR_DATACENTER_ISP_KEYWORDS: &[&str] = &[
+    "g-core",
+    "gcore",
+    "hetzner",
+    "digitalocean",
+    "ovh",
+    "vultr",
+    "linode",
+    "akamai",
+    "amazon",
+    "aws",
+    "google cloud",
+    "microsoft azure",
+    "oracle cloud",
+    "alibaba cloud",
+    "tencent cloud",
+    "ibm cloud",
+    "huawei cloud",
+    "cloudflare",
+    "m247",
+    "datacamp",
+    "contabo",
+    "leaseweb",
+    "scaleway",
+    "upcloud",
+    "kamatera",
+    "choopa",
+    "clouvider",
+    "packethub",
+    "mullvad",
+    "proton",
+    "nordvpn",
+    "surfshark",
+    "expressvpn",
+    "cyberghost",
+    "private internet access",
+    "windscribe",
+    "pq hosting",
+    "aeza",
+    "melbicom",
+    "stark industries",
+    "frantech",
+    "buyvm",
+    "worldstream",
+    "servers.com",
+    "tzulo",
+    "gsl networks",
+    "xtom",
+    "racknerd",
+    "greencloud",
+    "hostinger",
+    "ionos",
+    "strato",
+    "netcup",
+    "timeweb",
+    "selectel",
+    "firstvds",
+    "vdsina",
+    "hostvds",
+    "dmit",
+    "bandwagon",
+    "colocrossing",
+    "quadranet",
+    "psychz",
+    "serverius",
+    "nforce",
+    "31173",
+    "datapacket",
+    "cdn77",
+    "bunny",
+    "fastly",
+    "limestone",
+    "hivelocity",
+    "interserver",
+    "oktawave",
+    "plusserver",
+    "myloc",
+    "webtropia",
+    "hostkey",
+    "edis",
+    "flokinet",
+    "njalla",
+    "feral",
+    "seedbox",
+    "hosting",
+    "datacenter",
+    "data center",
+    "colocation",
+    "vpn",
+    "proxy",
+    "vps",
+];
+
+pub fn is_known_vpn_or_datacenter_isp(isp: &str, org: &str) -> bool {
+    let combined = format!("{} {}", isp, org).to_lowercase();
+    VPN_OR_DATACENTER_ISP_KEYWORDS
+        .iter()
+        .any(|kw| combined.contains(kw))
+}
+
+/// Parses an OS proxy string (`127.0.0.1:10808`, `http=127.0.0.1:10809;https=...`,
+/// `socks5://127.0.0.1:10808`, `[::1]:10808`) into `(host, port)`.
+pub fn parse_proxy_endpoint(raw: &str) -> Option<(String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Handle semicolon-delimited Windows scheme mappings like "http=127.0.0.1:10809;https=127.0.0.1:10809"
+    let mut candidates: Vec<&str> = Vec::new();
+    if trimmed.contains(';') {
+        for part in trimmed.split(';') {
+            let p = part.trim();
+            if let Some((_, rhs)) = p.split_once('=') {
+                candidates.push(rhs.trim());
+            } else if !p.is_empty() {
+                candidates.push(p);
+            }
+        }
+    } else if let Some((_, rhs)) = trimmed.split_once('=') {
+        candidates.push(rhs.trim());
+    } else {
+        candidates.push(trimmed);
+    }
+
+    for cand in candidates {
+        let no_scheme = cand
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(cand);
+        let authority = no_scheme.split('/').next().unwrap_or(no_scheme);
+        let host_port = authority.rsplit('@').next().unwrap_or(authority).trim();
+
+        if let Some(rest) = host_port.strip_prefix('[') {
+            if let Some((host, port_str)) = rest.split_once("]:") {
+                if let Ok(port) = port_str.parse::<u16>() {
+                    if !host.is_empty() && port > 0 {
+                        return Some((host.to_string(), port));
+                    }
+                }
+            }
+        } else if let Some((host, port_str)) = host_port.rsplit_once(':') {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if !host.is_empty() && port > 0 {
+                    return Some((host.to_string(), port));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_lowercase();
+    h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "0.0.0.0" || h.starts_with("127.")
+}
+
+async fn is_tcp_endpoint_reachable(host: &str, port: u16) -> bool {
+    let target = if host.contains(':') {
+        format!("[{}]:{}", host, port)
+    } else {
+        format!("{}:{}", host, port)
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        tokio::net::TcpStream::connect(target),
+    )
+    .await
+    .map(|r| r.is_ok())
+    .unwrap_or(false)
+}
+
+/// Detects an actively enabled & reachable OS System Proxy (e.g., Throne / Nekoray / v2rayN /
+/// Clash / Hiddify running in System Proxy mode instead of TUN mode).
+#[cfg(windows)]
+pub async fn detect_active_system_proxy() -> Option<(String, String)> {
+    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    let enabled_raw = crate::win_utils::query_registry_value(key, "ProxyEnable")
+        .value_data
+        .unwrap_or_default();
+    let enabled = enabled_raw.trim() == "1"
+        || enabled_raw.trim().eq_ignore_ascii_case("0x1")
+        || enabled_raw.trim().eq_ignore_ascii_case("0x00000001");
+
+    if enabled {
+        let server = crate::win_utils::query_registry_value(key, "ProxyServer")
+            .value_data
+            .unwrap_or_default();
+        if let Some((host, port)) = parse_proxy_endpoint(&server) {
+            if !is_loopback_host(&host) || is_tcp_endpoint_reachable(&host, port).await {
+                return Some((
+                    format!("System Proxy ({}:{})", host, port),
+                    format!("Active Windows System Proxy ({})", server.trim()),
+                ));
+            }
+        }
+    }
+
+    let pac = crate::win_utils::query_registry_value(key, "AutoConfigURL")
+        .value_data
+        .unwrap_or_default();
+    let pac_trimmed = pac.trim();
+    if !pac_trimmed.is_empty()
+        && (pac_trimmed.starts_with("http://") || pac_trimmed.starts_with("https://"))
+    {
+        if let Some((host, port)) = parse_proxy_endpoint(pac_trimmed) {
+            if !is_loopback_host(&host) || is_tcp_endpoint_reachable(&host, port).await {
+                return Some((
+                    "System Proxy (PAC)".to_string(),
+                    format!("Active Windows AutoConfigURL ({})", pac_trimmed),
+                ));
+            }
+        } else if !pac_trimmed.contains("127.0.0.1") && !pac_trimmed.contains("localhost") {
+            return Some((
+                "System Proxy (PAC)".to_string(),
+                format!("Active Windows AutoConfigURL ({})", pac_trimmed),
+            ));
+        }
+    }
+
+    None
+}
+
+#[cfg(not(windows))]
+pub async fn detect_active_system_proxy() -> Option<(String, String)> {
+    for k in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(val) = std::env::var(k) {
+            if let Some((host, port)) = parse_proxy_endpoint(&val) {
+                if !is_loopback_host(&host) || is_tcp_endpoint_reachable(&host, port).await {
+                    return Some((
+                        format!("System Proxy ({}:{})", host, port),
+                        format!("Active {} proxy ({})", k, val.trim()),
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Checks if a transparent-capable VPN driver/process is present locally on the host
+/// (e.g., WireSock Virtual Adapter installed in transparent NDIS filter mode, or a running VPN client).
+pub async fn detect_local_vpn_presence() -> bool {
+    if !detect_running_vpn_processes().await.is_empty() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let res = run_exe("ipconfig.exe", &["/all"], 3000).await;
+        if res.ok {
+            let lower = res.stdout.to_lowercase();
+            if lower.contains("wiresock")
+                || lower.contains("wintun")
+                || lower.contains("wireguard")
+                || lower.contains("sing-tun")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Pure, live-clock-independent check for whether two timezone IDs (Windows or IANA) represent
+/// the same timezone or UTC standard offset. Unlike `timezone::are_equivalent_timezones`, this
+/// NEVER reads the mutated live OS clock, so comparing `original_os_tz` against `geo` stays
+/// accurate even after GeoShield has already changed the live system timezone.
+fn are_timezones_equivalent_pure(tz_a: &str, tz_b: &str) -> bool {
+    let a = tz_a.trim();
+    let b = tz_b.trim();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let norm_a = crate::presets::iana_to_windows_timezone(a).unwrap_or(a);
+    let norm_b = crate::presets::iana_to_windows_timezone(b).unwrap_or(b);
+    if norm_a.eq_ignore_ascii_case(norm_b) {
+        return true;
+    }
+    if let (Some(off_a), Some(off_b)) = (
+        crate::presets::windows_tz_std_offset(norm_a),
+        crate::presets::windows_tz_std_offset(norm_b),
+    ) {
+        return off_a == off_b;
+    }
+    false
+}
+
+/// Infers an active Transparent/Packet-Filter VPN (such as WireSock NDIS LWF mode, WFP/WinDivert)
+/// or Upstream VPN (router / Android-iOS mobile hotspot VPN) when no local TUN adapter or OS proxy
+/// is active, while strictly avoiding false positives on residential ISPs.
+pub fn infer_transparent_or_upstream_vpn(
+    geo: &GeoLocationInfo,
+    baseline_isp_geo: Option<&GeoLocationInfo>,
+    original_os_tz: Option<&str>,
+    has_local_vpn_presence: bool,
+) -> Option<(String, String)> {
+    // 1. Session country shift from previously observed non-VPN ISP baseline (e.g. IR -> DE)
+    if let Some(base) = baseline_isp_geo {
+        if !base.country_code.is_empty()
+            && !geo.country_code.is_empty()
+            && !base.country_code.eq_ignore_ascii_case(&geo.country_code)
+        {
+            return Some((
+                "Transparent / Upstream VPN".to_string(),
+                format!(
+                    "GeoIP shifted {} -> {} ({})",
+                    base.country_code, geo.country_code, geo.isp
+                ),
+            ));
+        }
+
+        // 2. Same-country shift from residential ISP to a known VPN/datacenter ISP
+        if base.ip != geo.ip
+            && !is_known_vpn_or_datacenter_isp(&base.isp, &base.org)
+            && is_known_vpn_or_datacenter_isp(&geo.isp, &geo.org)
+        {
+            return Some((
+                "Transparent / Upstream VPN".to_string(),
+                format!(
+                    "GeoIP switched to {} ({}, {})",
+                    geo.isp, geo.city, geo.country_code
+                ),
+            ));
+        }
+    }
+
+    // 3. Cold-start detection: known VPN/datacenter ISP corroborated by EITHER
+    //    (a) original OS timezone differing from GeoIP timezone, OR
+    //    (b) local VPN client/transparent driver presence on the machine (e.g. WireSock / Throne).
+    //    Residential ISPs NEVER pass this gate, preventing false positives when Windows TZ is misconfigured.
+    if is_known_vpn_or_datacenter_isp(&geo.isp, &geo.org) {
+        let tz_mismatch = original_os_tz
+            .filter(|tz| !tz.trim().is_empty() && !tz.eq_ignore_ascii_case("Unknown"))
+            .map(|orig_tz| {
+                let target_win_tz = geo
+                    .windows_timezone
+                    .as_deref()
+                    .or_else(|| crate::presets::iana_to_windows_timezone(&geo.iana_timezone));
+                let matches_win = target_win_tz
+                    .map(|wt| are_timezones_equivalent_pure(orig_tz, wt))
+                    .unwrap_or(false);
+                let matches_iana = are_timezones_equivalent_pure(orig_tz, &geo.iana_timezone);
+                !matches_win && !matches_iana
+            })
+            .unwrap_or(false);
+
+        if tz_mismatch || has_local_vpn_presence {
+            return Some((
+                "Transparent / Upstream VPN".to_string(),
+                format!("Verified via {} ({}, {})", geo.isp, geo.city, geo.country_code),
+            ));
+        }
+    }
+
+    None
+}
+
+/// Applies Layer-3 Transparent / Upstream VPN detection onto a `VpnStatus` when no TUN or Proxy
+/// was matched. Returns `true` if `status` was promoted to connected.
+pub fn apply_transparent_vpn_overlay(
+    status: &mut VpnStatus,
+    geo: Option<&GeoLocationInfo>,
+    baseline_isp_geo: Option<&GeoLocationInfo>,
+    original_os_tz: Option<&str>,
+    has_local_vpn_presence: bool,
+) -> bool {
+    if status.connected {
+        return false;
+    }
+    let Some(geo) = geo else {
+        return false;
+    };
+    if let Some((label, desc)) =
+        infer_transparent_or_upstream_vpn(geo, baseline_isp_geo, original_os_tz, has_local_vpn_presence)
+    {
+        status.connected = true;
+        status.detection_mode = "transparent".to_string();
+        status.adapter_name = Some(label);
+        status.adapter_description = Some(desc);
+        return true;
+    }
+    false
+}
 
 /// Returns active OS System Proxy configuration (reveals if user's VPN runs in HTTP/SOCKS Proxy mode instead of TUN).
 #[cfg(windows)]
@@ -1012,5 +1466,143 @@ en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
         assert_eq!(st2.vpn_ipv4.as_deref(), Some("10.8.0.2"));
         assert_eq!(st2.physical_adapters.len(), 1);
         assert_eq!(st2.physical_adapters[0].name, "en0");
+    }
+
+    fn make_geo(ip: &str, city: &str, cc: &str, iana: &str, win_tz: Option<&str>, isp: &str) -> GeoLocationInfo {
+        GeoLocationInfo {
+            ip: ip.to_string(),
+            ipv6: None,
+            country: cc.to_string(),
+            country_code: cc.to_string(),
+            region: String::new(),
+            city: city.to_string(),
+            latitude: 0.0,
+            longitude: 0.0,
+            iana_timezone: iana.to_string(),
+            windows_timezone: win_tz.map(|s| s.to_string()),
+            utc_offset: String::new(),
+            isp: isp.to_string(),
+            org: isp.to_string(),
+            asn: String::new(),
+            provider: "ip.realix.pro".to_string(),
+            fetched_at: "2026-12-14T20:18:34Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn transparent_and_upstream_vpn_detected_from_diagnostic_scenario_without_false_positives() {
+        // Exact replay of GeoShield-Diagnostics-20261214-201834.txt:
+        // Only physical Wi-Fi active; WireSock Virtual Adapter is Media disconnected (transparent NDIS mode)
+        // or traffic exits via upstream router/hotspot VPN to Germany (G-Core Labs S.A.).
+        let ipconfig_dump = "\
+Windows IP Configuration
+
+Unknown adapter Local Area Connection:
+   Media State . . . . . . . . . . . : Media disconnected
+   Description . . . . . . . . . . . : WireSock Virtual Adapter
+
+Wireless LAN adapter Wi-Fi:
+   Description . . . . . . . . . . . : MediaTek Wi-Fi 6 MT7921 Wireless LAN Card
+   Link-local IPv6 Address . . . . . : fe80::c285:59b8:73b7:8cdb%6(Preferred)
+   IPv4 Address. . . . . . . . . . . : 10.108.38.232(Preferred)
+   Default Gateway . . . . . . . . . : 10.108.38.33
+   DNS Servers . . . . . . . . . . . : 10.108.38.33
+";
+        let iran_isp = make_geo(
+            "86.55.234.67",
+            "Tehran",
+            "IR",
+            "Asia/Tehran",
+            Some("Iran Standard Time"),
+            "Iran Telecommunication Company",
+        );
+        let germany_vpn = make_geo(
+            "202.78.173.36",
+            "Eschborn",
+            "DE",
+            "Europe/Berlin",
+            Some("W. Europe Standard Time"),
+            "G-Core Labs S.A.",
+        );
+
+        // Case 1: Session shift (IR -> DE) with no active TUN adapter
+        let mut st_shift = finalize_vpn_status(parse_ipconfig_all(ipconfig_dump), "now".into());
+        assert!(!st_shift.connected);
+        assert!(apply_transparent_vpn_overlay(
+            &mut st_shift,
+            Some(&germany_vpn),
+            Some(&iran_isp),
+            Some("Iran Standard Time"),
+            false,
+        ));
+        assert!(st_shift.connected);
+        assert_eq!(st_shift.detection_mode, "transparent");
+
+        // Case 2: Cold start already on WireSock Transparent / Hotspot VPN (no prior baseline!)
+        let mut st_cold = finalize_vpn_status(parse_ipconfig_all(ipconfig_dump), "now".into());
+        assert!(apply_transparent_vpn_overlay(
+            &mut st_cold,
+            Some(&germany_vpn),
+            None,
+            Some("Iran Standard Time"),
+            false,
+        ));
+        assert!(st_cold.connected);
+        assert_eq!(st_cold.detection_mode, "transparent");
+
+        // Case 3: Same-country transparent VPN (DE user + DE G-Core server + WireSock/Throne present)
+        let mut st_same_country = finalize_vpn_status(parse_ipconfig_all(ipconfig_dump), "now".into());
+        assert!(apply_transparent_vpn_overlay(
+            &mut st_same_country,
+            Some(&germany_vpn),
+            None,
+            Some("W. Europe Standard Time"),
+            true,
+        ));
+        assert!(st_same_country.connected);
+
+        // Case 4 (NO FALSE POSITIVE): Iranian user with misconfigured US Windows TZ on residential ISP
+        let mut st_no_vpn_tz_mismatch = finalize_vpn_status(parse_ipconfig_all(ipconfig_dump), "now".into());
+        assert!(!apply_transparent_vpn_overlay(
+            &mut st_no_vpn_tz_mismatch,
+            Some(&iran_isp),
+            None,
+            Some("Pacific Standard Time"),
+            true,
+        ));
+        assert!(!st_no_vpn_tz_mismatch.connected);
+
+        // Case 5 (NO FALSE POSITIVE): Normal home user matching timezone, residential ISP
+        let mut st_home = finalize_vpn_status(parse_ipconfig_all(ipconfig_dump), "now".into());
+        assert!(!apply_transparent_vpn_overlay(
+            &mut st_home,
+            Some(&iran_isp),
+            Some(&iran_isp),
+            Some("Iran Standard Time"),
+            false,
+        ));
+        assert!(!st_home.connected);
+    }
+
+    #[test]
+    fn proxy_endpoint_parser_handles_windows_and_unix_formats() {
+        assert_eq!(
+            parse_proxy_endpoint("127.0.0.1:10808"),
+            Some(("127.0.0.1".to_string(), 10808))
+        );
+        assert_eq!(
+            parse_proxy_endpoint("http=127.0.0.1:10809;https=127.0.0.1:10809"),
+            Some(("127.0.0.1".to_string(), 10809))
+        );
+        assert_eq!(
+            parse_proxy_endpoint("socks5://[::1]:10808"),
+            Some(("::1".to_string(), 10808))
+        );
+        assert_eq!(
+            parse_proxy_endpoint("http://127.0.0.1:7890/pac"),
+            Some(("127.0.0.1".to_string(), 7890))
+        );
+        assert_eq!(parse_proxy_endpoint(""), None);
+        assert_eq!(parse_proxy_endpoint("invalid-no-port"), None);
     }
 }

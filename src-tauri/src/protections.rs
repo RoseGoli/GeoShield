@@ -537,11 +537,13 @@ pub async fn enable_dns_ip_protection(
     .await;
 
     let mut rules: Vec<(String, Vec<String>)> = Vec::new();
-    // Scope physical-NIC port 53 blocking strictly to web browsers (NOT blanket system-wide!)
-    // so VPN/TUN clients (throne-tun, sing-box, v2ray, xray, clash, wireguard, openvpn) and
-    // desktop apps like Telegram NEVER starve when their bootstrap/direct DNS cache TTL expires!
-    // OS-level DNS leaks are already stopped by `DisableSmartNameResolution = 1` above.
-    if vpn_status.connected {
+    // Scope physical-NIC port 53 blocking strictly to web browsers AND only when a dedicated
+    // local TUN/TAP interface exists (has_tunnel_interface). For System Proxy, WireSock NDIS
+    // transparent mode, or upstream router/hotspot VPNs, all traffic shares the physical NIC so
+    // blocking port 53 on it could break DNS fallback (Zero-ECS DoH + DisableSmartNameResolution
+    // already protect browser DNS cleanly).
+    let has_tunnel_interface = vpn_status.vpn_ipv4.is_some() || vpn_status.vpn_ipv6.is_some();
+    if vpn_status.connected && has_tunnel_interface {
         let browsers = discover_installed_browsers();
         let phys_ips: Vec<String> = vpn_status
             .physical_adapters
