@@ -212,6 +212,74 @@ button {
   border: 1px solid #453318;
   font-size: 11.5px;
   color: #fbbf24;
+  flex-shrink: 0;
+}
+
+/* Floating top overlay for #alertStrip — prevents pushing or squishing home sections */
+.notice-bar.floating-notice {
+  position: fixed;
+  top: 54px;
+  left: 15px;
+  right: 15px;
+  z-index: 95;
+  background: rgba(35, 29, 19, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+  animation: noticeSlideIn 200ms var(--ease-out);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.notice-bar.floating-notice.killswitch {
+  background: rgba(44, 18, 22, 0.97);
+}
+
+.notice-bar.floating-notice.update-info {
+  background: rgba(18, 30, 50, 0.97);
+}
+
+.notice-bar.floating-notice.notice-leaving {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+}
+
+.notice-bar.floating-notice.auto-dismiss::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: currentColor;
+  opacity: 0.45;
+  transform-origin: left center;
+  animation: noticeCountdown 5s linear forwards;
+}
+
+.notice-bar.floating-notice.auto-dismiss:hover::after {
+  animation-play-state: paused;
+}
+
+@keyframes noticeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes noticeCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 
 .settings-header-right {
@@ -309,6 +377,7 @@ button {
   border: 1px solid var(--border);
   padding: 13px 14px 12px;
   overflow: hidden;
+  flex-shrink: 0;
   transition: border-color 0.25s ease, background 0.25s ease;
 }
 
@@ -510,6 +579,7 @@ body.state-killswitch .power-bezel {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  flex-shrink: 0;
 }
 
 .location-panel {
@@ -788,6 +858,7 @@ body.state-killswitch .power-bezel {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  flex-shrink: 0;
 }
 
 .section-bar {

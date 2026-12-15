@@ -128,6 +128,57 @@
   let lastLogSig = '';
   let prevProtectionEnabled: boolean | null = null;
   let showBrowserPolicyNotice = false;
+  let policyNoticeEpoch = 0;
+  let alertHideTimer: number | null = null;
+  let alertFadeTimer: number | null = null;
+  let activeAlertKey: string | null = null;
+  let alertIsTransient = false;
+  let alertRemainingMs = 0;
+  let alertTimerStartedAt = 0;
+  const dismissedAlertKeys = new Set<string>();
+  const ALERT_AUTO_DISMISS_MS = 5000;
+
+  function clearAlertTimers(): void {
+    if (alertHideTimer !== null) {
+      window.clearTimeout(alertHideTimer);
+      alertHideTimer = null;
+    }
+    if (alertFadeTimer !== null) {
+      window.clearTimeout(alertFadeTimer);
+      alertFadeTimer = null;
+    }
+  }
+
+  function dismissActiveAlert(): void {
+    clearAlertTimers();
+    const strip = byId<HTMLDivElement>('alertStrip');
+    if (activeAlertKey) {
+      dismissedAlertKeys.add(activeAlertKey);
+    }
+    if (showBrowserPolicyNotice && activeAlertKey?.startsWith('policy:')) {
+      showBrowserPolicyNotice = false;
+      if (currentState) {
+        localStorage.setItem(`geoshield_policy_notice_${currentState.updateState.currentVersion}`, '1');
+      }
+    }
+    alertIsTransient = false;
+    activeAlertKey = null;
+    strip.classList.add('notice-leaving');
+    alertFadeTimer = window.setTimeout(() => {
+      alertFadeTimer = null;
+      strip.className = 'notice-bar floating-notice hidden';
+    }, 180);
+  }
+
+  function scheduleAlertAutoDismiss(delayMs: number): void {
+    clearAlertTimers();
+    alertRemainingMs = Math.max(400, delayMs);
+    alertTimerStartedAt = Date.now();
+    alertHideTimer = window.setTimeout(() => {
+      alertHideTimer = null;
+      dismissActiveAlert();
+    }, alertRemainingMs);
+  }
 
   interface ShieldInfo {
     title: string;
@@ -682,13 +733,16 @@
     byId<HTMLButtonElement>('headerAdminPill').classList.toggle('hidden', !needsAdmin);
     byId<HTMLButtonElement>('btnSettingsRunAdmin').classList.toggle('hidden', !needsAdmin);
 
-    // Trigger a one-time dismissible notice when browser DNS/WebRTC policies are newly applied
+    // Trigger a one-time auto-dismissing notice when browser DNS/WebRTC policies are newly applied
     // or on first run after an app upgrade so open Chromium/Firefox sessions reload cleanly.
     const policyNoticeKey = `geoshield_policy_notice_${state.updateState.currentVersion}`;
     if (enabled && state.isAdmin) {
       const justEnabled = prevProtectionEnabled === false;
       const firstRunOnVersion = !localStorage.getItem(policyNoticeKey);
       if (justEnabled || firstRunOnVersion) {
+        if (!showBrowserPolicyNotice) {
+          policyNoticeEpoch += 1;
+        }
         showBrowserPolicyNotice = true;
       }
     } else if (!enabled) {
@@ -696,31 +750,86 @@
     }
     prevProtectionEnabled = enabled;
 
-    // Notice / Kill Switch / Update / Browser Policy Strip
+    // Reset VPN-disconnected notice dismissal once a VPN reconnects so a future drop notifies cleanly
+    if (state.vpnStatus.connected) {
+      dismissedAlertKeys.delete('novpn');
+    }
+
+    // Floating Notice / Kill Switch / Update / Browser Policy Strip (zero layout shift + 5s auto-dismiss)
     const alertStrip = byId<HTMLDivElement>('alertStrip');
     const alertText = byId<HTMLSpanElement>('alertText');
     const alertAction = byId<HTMLButtonElement>('btnAlertAction');
+
+    let nextKey: string | null = null;
+    let nextClass = 'notice-bar floating-notice';
+    let nextText = '';
+    let nextBtnLabel: string | null = null;
+    let nextTransient = false;
+
+    const updKey = `update:${state.updateState.latestVersion ?? 'latest'}`;
+    const polKey = `policy:${state.updateState.currentVersion}:${policyNoticeEpoch}`;
+
     if (state.killSwitchEngaged) {
-      alertStrip.className = 'notice-bar killswitch';
-      alertText.textContent = state.killSwitchReason ?? 'VPN dropped — real IP leak blocked';
-      alertAction.textContent = 'Unlock';
-      alertAction.classList.remove('hidden');
-    } else if (state.updateState.status === 'available') {
-      alertStrip.className = 'notice-bar update-info';
-      alertText.textContent = `GeoShield v${state.updateState.latestVersion} available`;
-      alertAction.textContent = 'Update Now';
-      alertAction.classList.remove('hidden');
-    } else if (state.settings.warnWhenVpnDisconnected && !state.vpnStatus.connected) {
-      alertStrip.className = 'notice-bar';
-      alertText.textContent = 'No active VPN tunnel detected';
-      alertAction.classList.add('hidden');
-    } else if (showBrowserPolicyNotice) {
-      alertStrip.className = 'notice-bar update-info';
-      alertText.textContent = 'DNS/WebRTC policy updated — reload chrome://policy or restart browser';
-      alertAction.textContent = 'Copy & OK';
-      alertAction.classList.remove('hidden');
+      nextKey = 'killswitch';
+      nextClass = 'notice-bar floating-notice killswitch';
+      nextText = state.killSwitchReason ?? 'VPN dropped — real IP leak blocked';
+      nextBtnLabel = 'Unlock';
+      nextTransient = false;
+    } else if (state.updateState.status === 'available' && !dismissedAlertKeys.has(updKey)) {
+      nextKey = updKey;
+      nextClass = 'notice-bar floating-notice update-info auto-dismiss';
+      nextText = `GeoShield v${state.updateState.latestVersion} available`;
+      nextBtnLabel = 'Update Now';
+      nextTransient = true;
+    } else if (
+      state.settings.warnWhenVpnDisconnected &&
+      !state.vpnStatus.connected &&
+      !dismissedAlertKeys.has('novpn')
+    ) {
+      nextKey = 'novpn';
+      nextClass = 'notice-bar floating-notice auto-dismiss';
+      nextText = 'No active VPN tunnel detected';
+      nextBtnLabel = null;
+      nextTransient = true;
+    } else if (showBrowserPolicyNotice && !dismissedAlertKeys.has(polKey)) {
+      nextKey = polKey;
+      nextClass = 'notice-bar floating-notice update-info auto-dismiss';
+      nextText = 'DNS/WebRTC policy updated — reload chrome://policy or restart browser';
+      nextBtnLabel = 'Copy & OK';
+      nextTransient = true;
+    }
+
+    if (nextKey) {
+      const keyChanged = nextKey !== activeAlertKey;
+      activeAlertKey = nextKey;
+      alertIsTransient = nextTransient;
+      alertText.textContent = nextText;
+      if (nextBtnLabel) {
+        alertAction.textContent = nextBtnLabel;
+        alertAction.classList.remove('hidden');
+      } else {
+        alertAction.classList.add('hidden');
+      }
+      if (keyChanged || alertStrip.classList.contains('hidden')) {
+        if (alertFadeTimer !== null) {
+          window.clearTimeout(alertFadeTimer);
+          alertFadeTimer = null;
+        }
+        // Reset animation cleanly when switching notices
+        alertStrip.className = 'notice-bar floating-notice hidden';
+        void alertStrip.offsetWidth;
+        alertStrip.className = nextClass;
+        if (nextTransient) {
+          scheduleAlertAutoDismiss(ALERT_AUTO_DISMISS_MS);
+        } else {
+          clearAlertTimers();
+        }
+      }
     } else {
-      alertStrip.className = 'notice-bar hidden';
+      clearAlertTimers();
+      activeAlertKey = null;
+      alertIsTransient = false;
+      alertStrip.className = 'notice-bar floating-notice hidden';
     }
 
     // Location & Flag Card (memoize SVG injection to prevent DOM churn)
@@ -913,6 +1022,18 @@
     byId<HTMLButtonElement>('headerAdminPill').addEventListener('click', triggerAdminElevation);
     byId<HTMLButtonElement>('btnSettingsRunAdmin').addEventListener('click', triggerAdminElevation);
 
+    const alertStripEl = byId<HTMLDivElement>('alertStrip');
+    alertStripEl.addEventListener('mouseenter', () => {
+      if (!alertIsTransient || alertHideTimer === null) return;
+      const elapsed = Date.now() - alertTimerStartedAt;
+      alertRemainingMs = Math.max(800, alertRemainingMs - elapsed);
+      clearAlertTimers();
+    });
+    alertStripEl.addEventListener('mouseleave', () => {
+      if (!alertIsTransient || !activeAlertKey || alertStripEl.classList.contains('hidden')) return;
+      scheduleAlertAutoDismiss(alertRemainingMs);
+    });
+
     byId<HTMLButtonElement>('btnAlertAction').addEventListener('click', async () => {
       if (currentState?.killSwitchEngaged) {
         const res = await window.geoShield.unlockKillSwitch();
@@ -920,22 +1041,19 @@
         return;
       }
       if (currentState?.updateState.status === 'available') {
+        dismissActiveAlert();
         const res = await window.geoShield.installUpdate();
         showToast(res.message);
         return;
       }
       if (showBrowserPolicyNotice) {
-        showBrowserPolicyNotice = false;
-        if (currentState) {
-          localStorage.setItem(`geoshield_policy_notice_${currentState.updateState.currentVersion}`, '1');
-        }
+        dismissActiveAlert();
         try {
           await navigator.clipboard.writeText('chrome://policy');
           showToast('Copied chrome://policy — open it & click Reload policies', 3600);
         } catch {
           showToast('Open chrome://policy & click Reload policies (or restart browser)', 3600);
         }
-        if (currentState) renderState(currentState);
       }
     });
 
