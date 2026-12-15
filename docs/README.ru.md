@@ -81,11 +81,11 @@
 <a id="download"></a>
 ## Скачать и установить
 
-Скачайте **[последний релиз (v2.9.1)](https://github.com/RoseGoli/GeoShield/releases/latest)**:
+Скачайте **[последний релиз (v2.9.2)](https://github.com/RoseGoli/GeoShield/releases/latest)**:
 
 ### Windows (x64)
 - **[GeoShield-Portable.exe](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Portable.exe)** — Портативный файл (~5.4 МБ), без установки
-- **[GeoShield-Setup-2.9.1.exe](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.9.1.exe)** — Установщик (~4.0 МБ) с ярлыками
+- **[GeoShield-Setup-2.9.2.exe](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Setup-2.9.2.exe)** — Установщик (~4.0 МБ) с ярлыками
 
 ### Linux (x86_64)
 - **[GeoShield-Linux-x86_64.AppImage](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-x86_64.AppImage)**
@@ -93,9 +93,9 @@
   chmod +x GeoShield-Linux-x86_64.AppImage
   ./GeoShield-Linux-x86_64.AppImage
   ```
-- **[GeoShield-Linux-2.9.1-amd64.deb](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.9.1-amd64.deb)** (~3.0 МБ)
+- **[GeoShield-Linux-2.9.2-amd64.deb](https://github.com/RoseGoli/GeoShield/releases/latest/download/GeoShield-Linux-2.9.2-amd64.deb)** (~3.0 МБ)
   ```bash
-  sudo apt install ./GeoShield-Linux-2.9.1-amd64.deb
+  sudo apt install ./GeoShield-Linux-2.9.2-amd64.deb
   ```
 Нажмите **Run as Admin** внутри приложения для повышения прав через Polkit (`pkexec`) или запустите через `sudo`.
 
